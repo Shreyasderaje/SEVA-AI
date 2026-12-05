@@ -1,16 +1,18 @@
 # SEVA-AI — Testing report
 
-Commands, results, and known gaps per milestone. Last updated: M5 (final).
+Commands, results, and known gaps per milestone. Last updated: post-M5
+multipart-upload fix (2026-12-05).
 
 ## How to run
 
 ```bash
 cd backend && .venv/Scripts/python.exe -m pytest        # backend suite (157 tests)
-cd frontend && npm test                                  # Vitest + RTL suite (55 tests)
+cd frontend && npm test                                  # Vitest + RTL suite (70 tests)
 cd frontend && npm run build                             # tsc + production build
 cd backend && .venv/Scripts/python.exe scripts/smoke_m2.py http://localhost:8000
 cd backend && .venv/Scripts/python.exe scripts/smoke_m3.py http://localhost:8000
 cd backend && .venv/Scripts/python.exe scripts/smoke_m4.py http://localhost:8010
+cd backend && .venv/Scripts/python.exe scripts/verify_multipart_fix.py   # upload-contract proof
 ```
 
 ## Current results (after M5)
@@ -18,8 +20,8 @@ cd backend && .venv/Scripts/python.exe scripts/smoke_m4.py http://localhost:8010
 | Suite | Count | Status |
 |---|---|---|
 | Backend (pytest) | **157** | all passing |
-| Frontend (Vitest + RTL) | **55** | all passing |
-| Production build (`tsc + vite build`) | — | clean (483.1 kB JS / 139.6 kB gzip) |
+| Frontend (Vitest + RTL) | **70** | all passing |
+| Production build (`tsc + vite build`) | — | clean (874.9 kB JS / 247.4 kB gzip) |
 | Alembic | `b7e2a94c6f10 (head)` | up to date, no pending migrations |
 
 ### Clean-clone verification (M5 §9)
@@ -34,6 +36,11 @@ analytics tests post-date the cloned tree's count of 45+5 committed... exact
 clone counts: backend 157, frontend 50 including the committed analytics
 tests). The clone was removed after verification; the original repository was
 untouched.
+
+> **Superseded:** the clone above predates the multipart-upload fix, so its
+> frontend count (50) is lower than the current 70. The clean-clone procedure
+> itself has **not** been re-run since the fix — re-run it before release if
+> the §9 sign-off must reflect the current tree.
 
 ## Coverage by milestone
 
@@ -104,6 +111,37 @@ clothing 41.8 % of test images have train near-duplicates).
   oversized page_size 422; offers status filter transitions; donor-role 403
   on admin filters.
 
+### Post-M5 fix — Frontend API client and multipart uploads (20 frontend)
+
+The M5 suite mocked `@/lib/api` in every test file, so the real request
+encoder was never executed. A defect in it (multipart bodies were JSON-encoded
+into the literal string `"{}"`) therefore broke **all five file-upload
+endpoints** while the suite stayed green.
+
+- **API client (13, `tests/api-client.test.ts`)** — drives the **real**
+  `apiFetch` against a stubbed `fetch`: JSON encoding + `application/json`
+  header; GET default with no body; `FormData` body sent untouched with
+  `json: false`; **no** `Content-Type` header on `FormData` (the browser owns
+  the multipart boundary); `FormData` still sent as multipart when the `json`
+  flag is omitted; plain `BodyInit` sent as-is; bearer token attached;
+  `auth: false` and "no token stored" both omit the header; JSON success
+  payload; HTTP 204 → `undefined`; string `detail` and FastAPI validation
+  `detail` both surfaced; non-JSON error body → generic message; network
+  failure → status 0 with the connection message.
+- **Upload payloads (7, `tests/upload-payloads.test.ts`)** — calls the **real**
+  API-client modules: all five multipart call sites (`classifyImage`,
+  `createDonation`, `applyOrganization`, `submitUpiSetup`, `submitPayment`)
+  send a genuine `FormData` body with `json: false`; form fields and files are
+  present; the primary (first) image stays first so classification targets it.
+
+**Regression proof:** the new client tests were run against the pre-fix
+`api.ts` and **3 of 13 fail** with `expected '{}' to be FormData{}`.
+
+**End-to-end proof:** `backend/scripts/verify_multipart_fix.py` replays both
+request shapes against the real FastAPI app — the old body → **HTTP 422**
+(`body.title: Field required`), the fixed body → **HTTP 201** with the
+donation and its image created.
+
 ### API smoke tests (live server)
 - `scripts/smoke_m2.py` — donation lifecycle end to end (direct + via Vite proxy).
 - `scripts/smoke_m3.py` — apply (invalid doc 422, valid 201) → unverified need
@@ -144,7 +182,10 @@ clothing 41.8 % of test images have train near-duplicates).
 
 ## Known gaps
 
-- M5 scope (admin analytics overview, demo seed, final polish) remains.
+- Feature/component frontend tests still mock `@/lib/api`; the real client is
+  covered by `tests/api-client.test.ts` and `tests/upload-payloads.test.ts`,
+  but a change to `apiFetch`'s signature would only be caught by those two
+  files.
 - Rate-limit 429 body tested on auth endpoints only; upload endpoints share
   the limiter (engaged during smoke tests).
 - Donation `updated_at`/filters compare UTC timestamps with local-date query
