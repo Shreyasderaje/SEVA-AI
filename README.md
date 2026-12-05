@@ -68,7 +68,8 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1            # PowerShell (Git Bash: source .venv/Scripts/activate)
 pip install -r requirements.txt
 
-copy .env.example .env                # then edit .env:
+Copy-Item ..\.env.example .env         # .env.example lives in the repository root
+#   then edit .env:
 #   set JWT_SECRET to a long random string (e.g. python -c "import secrets;print(secrets.token_hex(32))")
 #   defaults (SQLite, port 8000) are fine for development
 
@@ -113,7 +114,7 @@ Without the ML environment (or without trained weights at
 `model_not_configured` and donors choose the category manually — fully
 supported, never an error state.
 
-## Environment variables (`.env`, created from `.env.example`)
+## Environment variables (`.env` in `backend/`, created from the root `.env.example`)
 
 | Variable | Purpose |
 |---|---|
@@ -181,7 +182,7 @@ are never touched. Safe to run repeatedly.
 cd backend
 .venv\Scripts\python.exe -m pytest          # 157 tests (all milestones)
 cd ..\frontend
-npm test                                     # 55 tests (Vitest + RTL)
+npm test                                     # 70 tests (Vitest + RTL)
 npm run build                                # tsc + production build
 ```
 
@@ -192,7 +193,13 @@ cd backend
 .venv\Scripts\python.exe scripts\smoke_m2.py http://localhost:8000
 .venv\Scripts\python.exe scripts\smoke_m3.py http://localhost:8000
 .venv\Scripts\python.exe scripts\smoke_m4.py http://localhost:8010
+.venv\Scripts\python.exe scripts\verify_multipart_fix.py   # no server needed
 ```
+
+`verify_multipart_fix.py` proves the frontend upload contract end to end: it
+replays the request shapes the browser actually sends against the real FastAPI
+app and asserts that a multipart body is accepted (HTTP 201) while a
+JSON-encoded one is rejected (HTTP 422).
 
 ## Production build
 

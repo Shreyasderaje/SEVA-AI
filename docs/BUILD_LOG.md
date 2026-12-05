@@ -679,8 +679,15 @@ instructions only:
 opens (HTTP 200) ✓ 10. health endpoint `database: ok` ✓ 11. demo seed ✓
 12. demo reset (non-demo records survive) ✓ 13. workflows exercised
 (register, categories, donations). Full backend suite re-run inside the
-clone: **157 passed**. Frontend suite in the clone: **50 passed**. The
-original repository was untouched; the clone was removed afterwards.
+clone: **157 passed**. Frontend suite in the clone: **50 passed** (10 test
+files). The original repository was untouched; the clone was removed
+afterwards.
+
+> **Scope of this clone:** this is the *M5* clean-clone verification against
+> `960a6a2`. It predates the multipart-upload fix, so its frontend count is
+> the M5 checkpoint count (50), not the current 70. The clean-clone procedure
+> has since been re-run against the fix commit `9b7e3dd` (backend 157,
+> frontend 70) — see the post-M5 fix section below.
 
 ### Commands and results (main repository)
 
@@ -688,10 +695,40 @@ original repository was untouched; the clone was removed afterwards.
 |---|---|---|
 | Backend tests | `pytest` | **157 passed** (138 preserved + 19 new) |
 | Frontend tests | `npm test` | **50 passed** (45 preserved + 5 new) |
-| Production build | `npm run build` | clean (483.1 kB JS / 139.6 kB gzip) |
+| Production build | `npm run build` | clean — 874.87 kB JS / 247.36 kB gzip (see build-size note below) |
 | Migrations | `alembic current` = `b7e2a94c6f10 (head)` — no new migrations needed | OK |
 | Demo seed + reset | `scripts/seed_demo.py` + `reset_demo.py --yes` (dev env) | verified idempotent, demo-only deletion |
 | Clean clone | §9 above | all 13 steps passed |
+
+### Frontend bundle size — M4 vs. M5 (same-environment comparison)
+
+All four measurements below were reproduced in one environment (Node v24.21.0,
+npm 11.19.0, same `node_modules` for the three M5 trees) by checking out each
+commit and running `vite build`:
+
+| Tree | Commit | JavaScript | Gzip |
+|---|---|---:|---:|
+| M4 | `6caef1e` | 483.07 kB | 139.55 kB |
+| M5 baseline | `960a6a2` | 874.73 kB | 247.34 kB |
+| M5 final baseline | `1299b3e` | 874.87 kB | 247.36 kB |
+| Multipart fix | `9b7e3dd` | 874.96 kB | 247.40 kB |
+
+**The size increase was introduced in M5, not by the multipart fix.** M5 added
+the admin analytics overview, whose charts are drawn with **Recharts** (added to
+`frontend/package.json` in `960a6a2` together with its dependency tree —
+`recharts`, `victory-vendor`, `react-smooth`, `recharts-scale`, `d3-shape`,
+`d3-scale`, `d3-array`, `react-is`). That dependency tree accounts for the jump
+from 483.07 kB to 874.73 kB (+391.66 kB raw, +107.79 kB gzip).
+
+The three M5 trees differ by only ~0.2 kB (874.73 → 874.87 → 874.96 kB), which
+is ordinary content churn, not a size regression. The multipart fix changed
+only `frontend/src/lib/api.ts` and added two test files — it did not add a
+dependency and did not change the bundle beyond that noise.
+
+Vite's chunk-size warning (`Some chunks are larger than 500 kB after
+minification`) is **expected and left in place** for all three M5 trees.
+`build.chunkSizeWarningLimit` has deliberately **not** been raised, so the
+warning continues to surface the real bundle size.
 
 ### Known limitations
 
@@ -704,4 +741,93 @@ original repository was untouched; the clone was removed afterwards.
    (aggregations run per request; fine at this project's scale).
 4. All earlier milestone limitations remain (classifier leakage caveats,
    manual payment verification, in-app notifications only, no auto-expiry).
+
+---
+
+## Post-M5 fix — Broken multipart uploads in the frontend API client (2026-12-05)
+
+### Defect
+
+Every file upload in the app was broken. `frontend/src/lib/api.ts` sent the
+request body through `JSON.stringify(...)` unconditionally, even for the
+`json: false` (multipart) call sites. Because `JSON.stringify(new FormData())`
+returns the literal string `"{}"`, the backend received an empty JSON object
+instead of the multipart form, and every upload route answered **HTTP 422**.
+
+Affected endpoints (all five multipart routes):
+
+| Call site | Endpoint | Lost payload |
+|---|---|---|
+| `classifyImage` | `POST /api/classify` | primary image |
+| `createDonation` | `POST /api/donations` | 1–3 photographs + every form field |
+| `applyOrganization` | `POST /api/organizations/apply` | verification document |
+| `submitUpiSetup` | `POST /api/payments/setup` | UPI QR image |
+| `submitPayment` | `POST /api/payments` | payment receipt |
+
+### Root cause
+
+The `json` flag existed and the call sites set it correctly, but the client
+ignored it when serialising the body. The bug survived because **every
+frontend test file mocks `@/lib/api`** — the real encoder was never executed
+by the suite, so no test could observe the wrong body.
+
+### Fix
+
+- `frontend/src/lib/api.ts`
+  - The body is now sent as-is when `json` is `false`.
+  - `ApiFetchOptions` is a **discriminated union**: `json: false` requires a
+    `BodyInit` body, so a `FormData` payload can no longer be passed to the
+    JSON encoder by accident (the compiler rejects it).
+  - **Defensive auto-detection**: a `FormData` body is *always* sent as
+    `multipart/form-data`, even if a future caller forgets `json: false`.
+  - No `Content-Type` header is attached to `FormData` requests — the browser
+    must add the multipart boundary itself; a hand-written header without a
+    boundary makes the server reject the body.
+- `backend/scripts/verify_multipart_fix.py` — reproducible proof script
+  (see Verification below).
+
+### Regression tests (the actual gap)
+
+- `frontend/tests/api-client.test.ts` (13 tests) — drives the **real**
+  `apiFetch` against a stubbed `globalThis.fetch` (never mocked) and asserts
+  on the outgoing request: JSON encoding vs. multipart, no `Content-Type` on
+  `FormData`, bearer-token handling, `auth: false`, error-message
+  normalisation, HTTP 204, and the unreachable-server path.
+- `frontend/tests/upload-payloads.test.ts` (7 tests) — calls the **real**
+  API-client modules (only `@/lib/api` is mocked) and asserts that all five
+  upload call sites send a genuine `FormData` body with `json: false`, that
+  the form fields and files are present, and that the primary image stays
+  first (the classification target).
+
+### Verification
+
+1. **Regression proof** — the new tests were run against the *broken* client
+   (the committed `api.ts`): **3 of 13 fail**, reporting `expected '{}' to be
+   FormData{}` — i.e. the suite now detects the exact defect.
+2. **End-to-end proof** — `scripts/verify_multipart_fix.py` replays both
+   request shapes against the real FastAPI app:
+   - OLD client (`Content-Type: application/json`, body `"{}"`) → **HTTP 422**
+     `{"detail":[{"type":"missing","loc":["body","title"], ...}]}`
+   - NEW client (real `multipart/form-data`) → **HTTP 201**, donation
+     `SEVA-2026-000001` created with the image stored.
+3. **Suites** — frontend **70 passed** (12 files; the M5 checkpoint was
+   50 / 10 files), backend **157 passed**, production build clean at
+   874.96 kB JS / 247.40 kB gzip (unchanged from the M5 baseline within
+   ~0.1 kB — see the bundle-size section above).
+4. **Clean-clone verification from the exact fix commit `9b7e3dd`** — an
+   isolated clone (no `.env`, no databases, no uploads, no venvs carried
+   over) was checked out at `9b7e3dd` and re-run from scratch: backend
+   **157 passed**, frontend **70 passed**, and `scripts/verify_multipart_fix.py`
+   reproduced the old-body **HTTP 422** / real-multipart **HTTP 201** result.
+   The clone was removed afterwards; the original repository was untouched.
+
+### Known limitations
+
+1. The frontend suite still mocks `@/lib/api` in the feature/component tests.
+   The new `api-client.test.ts` covers the real client, but a future refactor
+   that changes `apiFetch`'s signature could still break feature tests that
+   never exercise it — keep the new file in place as the contract.
+2. `verify_multipart_fix.py` writes a throwaway SQLite database and storage
+   directory under the system temp folder; it never touches the development
+   database.
 

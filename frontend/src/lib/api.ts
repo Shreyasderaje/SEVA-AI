@@ -36,13 +36,30 @@ function detailToMessage(detail: unknown, fallback: string): string {
   return fallback;
 }
 
-interface ApiFetchOptions {
-  method?: string;
-  body?: unknown;
-  /** Attach the stored bearer token (default true). */
-  auth?: boolean;
-  /** Send `body` as-is (FormData) instead of JSON-encoding it. */
-  json?: boolean;
+/**
+ * Request options. Omit `json` (or set it to `true`) to JSON-encode the
+ * body. Set `json: false` to send the body as-is — multipart/form-data for
+ * uploads. The union makes `json: false` require a `BodyInit`, so a
+ * FormData payload cannot be sent with the JSON encoder by accident.
+ */
+export type ApiFetchOptions =
+  | {
+      method?: string;
+      body?: unknown;
+      /** Attach the stored bearer token (default true). */
+      auth?: boolean;
+      json?: true;
+    }
+  | {
+      method?: string;
+      body: BodyInit;
+      /** Attach the stored bearer token (default true). */
+      auth?: boolean;
+      json: false;
+    };
+
+function isFormData(value: unknown): value is FormData {
+  return typeof FormData !== "undefined" && value instanceof FormData;
 }
 
 export async function apiFetch<T>(
@@ -51,8 +68,15 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const { method = "GET", body, auth = true, json = true } = options;
 
+  // A FormData body is ALWAYS sent as multipart/form-data, even when the
+  // caller forgot `json: false`. JSON-encoding it would silently produce
+  // "{}" and drop every field — the browser must also set the multipart
+  // boundary, so we never attach a Content-Type header for it.
+  const multipart = isFormData(body);
+  const asJson = json && !multipart;
+
   const headers: Record<string, string> = {};
-  if (body !== undefined && json) headers["Content-Type"] = "application/json";
+  if (body !== undefined && asJson) headers["Content-Type"] = "application/json";
   if (auth) {
     const token = getStoredToken();
     if (token) headers["Authorization"] = `Bearer ${token}`;
@@ -63,7 +87,12 @@ export async function apiFetch<T>(
     response = await fetch(path, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body:
+        body !== undefined
+          ? asJson
+            ? JSON.stringify(body)
+            : (body as BodyInit)
+          : undefined,
     });
   } catch {
     throw new ApiError(0, "Cannot reach the server. Check your connection and try again.");

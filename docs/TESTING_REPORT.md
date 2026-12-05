@@ -1,38 +1,78 @@
 # SEVA-AI — Testing report
 
-Commands, results, and known gaps per milestone. Last updated: M5 (final).
+Commands, results, and known gaps per milestone. Last updated: post-M5
+multipart-upload fix (2026-12-05).
 
 ## How to run
 
 ```bash
 cd backend && .venv/Scripts/python.exe -m pytest        # backend suite (157 tests)
-cd frontend && npm test                                  # Vitest + RTL suite (55 tests)
+cd frontend && npm test                                  # Vitest + RTL suite (70 tests)
 cd frontend && npm run build                             # tsc + production build
 cd backend && .venv/Scripts/python.exe scripts/smoke_m2.py http://localhost:8000
 cd backend && .venv/Scripts/python.exe scripts/smoke_m3.py http://localhost:8000
 cd backend && .venv/Scripts/python.exe scripts/smoke_m4.py http://localhost:8010
+cd backend && .venv/Scripts/python.exe scripts/verify_multipart_fix.py   # upload-contract proof
 ```
 
-## Current results (after M5)
+## Current results (multipart-fix branch, `9b7e3dd`)
 
 | Suite | Count | Status |
 |---|---|---|
 | Backend (pytest) | **157** | all passing |
-| Frontend (Vitest + RTL) | **55** | all passing |
-| Production build (`tsc + vite build`) | — | clean (483.1 kB JS / 139.6 kB gzip) |
+| Frontend (Vitest + RTL) | **70** | all passing (12 test files) |
+| Production build (`tsc + vite build`) | — | clean (874.96 kB JS / 247.40 kB gzip) |
 | Alembic | `b7e2a94c6f10 (head)` | up to date, no pending migrations |
 
-### Clean-clone verification (M5 §9)
+### Historical milestone results (for reference)
+
+| Checkpoint | Backend | Frontend |
+|---|---:|---:|
+| M5 checkpoint (`960a6a2` / `1299b3e`) | **157 passed** | **50 passed** (10 files) |
+| Multipart-fix branch (`9b7e3dd`) | **157 passed** | **70 passed** (12 files) |
+
+The backend suite count has been 157 since M5; the frontend count rose from 50
+to 70 because the multipart fix added `tests/api-client.test.ts` (13 tests)
+and `tests/upload-payloads.test.ts` (7 tests) — 50 + 13 + 7 = 70.
+
+### Frontend bundle size — M4 vs. M5 (same-environment comparison)
+
+Reproduced in one environment by checking out each commit and running
+`vite build`:
+
+| Tree | Commit | JavaScript | Gzip |
+|---|---|---:|---:|
+| M4 | `6caef1e` | 483.07 kB | 139.55 kB |
+| M5 baseline | `960a6a2` | 874.73 kB | 247.34 kB |
+| M5 final baseline | `1299b3e` | 874.87 kB | 247.36 kB |
+| Multipart fix | `9b7e3dd` | 874.96 kB | 247.40 kB |
+
+The increase was introduced in **M5**, which added the admin analytics charts
+and with them **Recharts** plus its dependency tree (`victory-vendor`,
+`react-smooth`, `recharts-scale`, `d3-shape`, `d3-scale`, `d3-array`,
+`react-is`). The multipart fix added no dependency and moved the bundle by
+~0.1 kB. Vite's chunk-size warning (>500 kB) still applies and is deliberately
+not suppressed; `build.chunkSizeWarningLimit` was not raised.
+
+### Clean-clone verification — M5 checkpoint (`960a6a2`)
 
 Isolated clone from commit `960a6a2` via `git archive` (no local env/db/uploads
 carried over). All 13 README steps verified: dependency installs, `.env` from
 example, migrations, admin setup, backend start, `/docs` 200, health endpoint
 `database: ok`, demo seed, demo reset (non-demo records survive), workflow
 exercise, frontend production build. Backend suite inside the clone:
-**157 passed**. Frontend suite inside the clone: **50 passed** (the +5 M5
-analytics tests post-date the cloned tree's count of 45+5 committed... exact
-clone counts: backend 157, frontend 50 including the committed analytics
-tests). The clone was removed after verification; the original repository was
+**157 passed**. Frontend suite inside the clone: **50 passed** (10 test files)
+— the M5 checkpoint counts, which is what this clone attests to. The clone
+was removed after verification; the original repository was untouched.
+
+### Clean-clone verification — multipart-fix branch (`9b7e3dd`)
+
+The clean-clone procedure was re-run against the exact fix commit `9b7e3dd`
+(no `.env`, no databases, no uploads, no venvs carried over): backend
+**157 passed**, frontend **70 passed**, and `scripts/verify_multipart_fix.py`
+reproduced the contract proof — the old JSON-stringified body → **HTTP 422**,
+the real `multipart/form-data` body → **HTTP 201** with the donation and its
+image created. The clone was removed afterwards; the original repository was
 untouched.
 
 ## Coverage by milestone
@@ -104,6 +144,37 @@ clothing 41.8 % of test images have train near-duplicates).
   oversized page_size 422; offers status filter transitions; donor-role 403
   on admin filters.
 
+### Post-M5 fix — Frontend API client and multipart uploads (20 frontend)
+
+The M5 suite mocked `@/lib/api` in every test file, so the real request
+encoder was never executed. A defect in it (multipart bodies were JSON-encoded
+into the literal string `"{}"`) therefore broke **all five file-upload
+endpoints** while the suite stayed green.
+
+- **API client (13, `tests/api-client.test.ts`)** — drives the **real**
+  `apiFetch` against a stubbed `fetch`: JSON encoding + `application/json`
+  header; GET default with no body; `FormData` body sent untouched with
+  `json: false`; **no** `Content-Type` header on `FormData` (the browser owns
+  the multipart boundary); `FormData` still sent as multipart when the `json`
+  flag is omitted; plain `BodyInit` sent as-is; bearer token attached;
+  `auth: false` and "no token stored" both omit the header; JSON success
+  payload; HTTP 204 → `undefined`; string `detail` and FastAPI validation
+  `detail` both surfaced; non-JSON error body → generic message; network
+  failure → status 0 with the connection message.
+- **Upload payloads (7, `tests/upload-payloads.test.ts`)** — calls the **real**
+  API-client modules: all five multipart call sites (`classifyImage`,
+  `createDonation`, `applyOrganization`, `submitUpiSetup`, `submitPayment`)
+  send a genuine `FormData` body with `json: false`; form fields and files are
+  present; the primary (first) image stays first so classification targets it.
+
+**Regression proof:** the new client tests were run against the pre-fix
+`api.ts` and **3 of 13 fail** with `expected '{}' to be FormData{}`.
+
+**End-to-end proof:** `backend/scripts/verify_multipart_fix.py` replays both
+request shapes against the real FastAPI app — the old body → **HTTP 422**
+(`body.title: Field required`), the fixed body → **HTTP 201** with the
+donation and its image created.
+
 ### API smoke tests (live server)
 - `scripts/smoke_m2.py` — donation lifecycle end to end (direct + via Vite proxy).
 - `scripts/smoke_m3.py` — apply (invalid doc 422, valid 201) → unverified need
@@ -144,7 +215,10 @@ clothing 41.8 % of test images have train near-duplicates).
 
 ## Known gaps
 
-- M5 scope (admin analytics overview, demo seed, final polish) remains.
+- Feature/component frontend tests still mock `@/lib/api`; the real client is
+  covered by `tests/api-client.test.ts` and `tests/upload-payloads.test.ts`,
+  but a change to `apiFetch`'s signature would only be caught by those two
+  files.
 - Rate-limit 429 body tested on auth endpoints only; upload endpoints share
   the limiter (engaged during smoke tests).
 - Donation `updated_at`/filters compare UTC timestamps with local-date query
