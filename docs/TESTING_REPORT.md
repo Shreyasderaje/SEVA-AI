@@ -15,32 +15,65 @@ cd backend && .venv/Scripts/python.exe scripts/smoke_m4.py http://localhost:8010
 cd backend && .venv/Scripts/python.exe scripts/verify_multipart_fix.py   # upload-contract proof
 ```
 
-## Current results (after M5)
+## Current results (multipart-fix branch, `9b7e3dd`)
 
 | Suite | Count | Status |
 |---|---|---|
 | Backend (pytest) | **157** | all passing |
-| Frontend (Vitest + RTL) | **70** | all passing |
-| Production build (`tsc + vite build`) | — | clean (874.9 kB JS / 247.4 kB gzip) |
+| Frontend (Vitest + RTL) | **70** | all passing (12 test files) |
+| Production build (`tsc + vite build`) | — | clean (874.96 kB JS / 247.40 kB gzip) |
 | Alembic | `b7e2a94c6f10 (head)` | up to date, no pending migrations |
 
-### Clean-clone verification (M5 §9)
+### Historical milestone results (for reference)
+
+| Checkpoint | Backend | Frontend |
+|---|---:|---:|
+| M5 checkpoint (`960a6a2` / `1299b3e`) | **157 passed** | **50 passed** (10 files) |
+| Multipart-fix branch (`9b7e3dd`) | **157 passed** | **70 passed** (12 files) |
+
+The backend suite count has been 157 since M5; the frontend count rose from 50
+to 70 because the multipart fix added `tests/api-client.test.ts` (13 tests)
+and `tests/upload-payloads.test.ts` (7 tests) — 50 + 13 + 7 = 70.
+
+### Frontend bundle size — M4 vs. M5 (same-environment comparison)
+
+Reproduced in one environment by checking out each commit and running
+`vite build`:
+
+| Tree | Commit | JavaScript | Gzip |
+|---|---|---:|---:|
+| M4 | `6caef1e` | 483.07 kB | 139.55 kB |
+| M5 baseline | `960a6a2` | 874.73 kB | 247.34 kB |
+| M5 final baseline | `1299b3e` | 874.87 kB | 247.36 kB |
+| Multipart fix | `9b7e3dd` | 874.96 kB | 247.40 kB |
+
+The increase was introduced in **M5**, which added the admin analytics charts
+and with them **Recharts** plus its dependency tree (`victory-vendor`,
+`react-smooth`, `recharts-scale`, `d3-shape`, `d3-scale`, `d3-array`,
+`react-is`). The multipart fix added no dependency and moved the bundle by
+~0.1 kB. Vite's chunk-size warning (>500 kB) still applies and is deliberately
+not suppressed; `build.chunkSizeWarningLimit` was not raised.
+
+### Clean-clone verification — M5 checkpoint (`960a6a2`)
 
 Isolated clone from commit `960a6a2` via `git archive` (no local env/db/uploads
 carried over). All 13 README steps verified: dependency installs, `.env` from
 example, migrations, admin setup, backend start, `/docs` 200, health endpoint
 `database: ok`, demo seed, demo reset (non-demo records survive), workflow
 exercise, frontend production build. Backend suite inside the clone:
-**157 passed**. Frontend suite inside the clone: **50 passed** (the +5 M5
-analytics tests post-date the cloned tree's count of 45+5 committed... exact
-clone counts: backend 157, frontend 50 including the committed analytics
-tests). The clone was removed after verification; the original repository was
-untouched.
+**157 passed**. Frontend suite inside the clone: **50 passed** (10 test files)
+— the M5 checkpoint counts, which is what this clone attests to. The clone
+was removed after verification; the original repository was untouched.
 
-> **Superseded:** the clone above predates the multipart-upload fix, so its
-> frontend count (50) is lower than the current 70. The clean-clone procedure
-> itself has **not** been re-run since the fix — re-run it before release if
-> the §9 sign-off must reflect the current tree.
+### Clean-clone verification — multipart-fix branch (`9b7e3dd`)
+
+The clean-clone procedure was re-run against the exact fix commit `9b7e3dd`
+(no `.env`, no databases, no uploads, no venvs carried over): backend
+**157 passed**, frontend **70 passed**, and `scripts/verify_multipart_fix.py`
+reproduced the contract proof — the old JSON-stringified body → **HTTP 422**,
+the real `multipart/form-data` body → **HTTP 201** with the donation and its
+image created. The clone was removed afterwards; the original repository was
+untouched.
 
 ## Coverage by milestone
 

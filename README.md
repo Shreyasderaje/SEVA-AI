@@ -68,7 +68,8 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1            # PowerShell (Git Bash: source .venv/Scripts/activate)
 pip install -r requirements.txt
 
-copy .env.example .env                # then edit .env:
+Copy-Item ..\.env.example .env         # .env.example lives in the repository root
+#   then edit .env:
 #   set JWT_SECRET to a long random string (e.g. python -c "import secrets;print(secrets.token_hex(32))")
 #   defaults (SQLite, port 8000) are fine for development
 
@@ -113,7 +114,7 @@ Without the ML environment (or without trained weights at
 `model_not_configured` and donors choose the category manually — fully
 supported, never an error state.
 
-## Environment variables (`.env`, created from `.env.example`)
+## Environment variables (`.env` in `backend/`, created from the root `.env.example`)
 
 | Variable | Purpose |
 |---|---|

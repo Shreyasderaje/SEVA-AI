@@ -679,8 +679,15 @@ instructions only:
 opens (HTTP 200) ✓ 10. health endpoint `database: ok` ✓ 11. demo seed ✓
 12. demo reset (non-demo records survive) ✓ 13. workflows exercised
 (register, categories, donations). Full backend suite re-run inside the
-clone: **157 passed**. Frontend suite in the clone: **50 passed**. The
-original repository was untouched; the clone was removed afterwards.
+clone: **157 passed**. Frontend suite in the clone: **50 passed** (10 test
+files). The original repository was untouched; the clone was removed
+afterwards.
+
+> **Scope of this clone:** this is the *M5* clean-clone verification against
+> `960a6a2`. It predates the multipart-upload fix, so its frontend count is
+> the M5 checkpoint count (50), not the current 70. The clean-clone procedure
+> has since been re-run against the fix commit `9b7e3dd` (backend 157,
+> frontend 70) — see the post-M5 fix section below.
 
 ### Commands and results (main repository)
 
@@ -688,10 +695,40 @@ original repository was untouched; the clone was removed afterwards.
 |---|---|---|
 | Backend tests | `pytest` | **157 passed** (138 preserved + 19 new) |
 | Frontend tests | `npm test` | **50 passed** (45 preserved + 5 new) |
-| Production build | `npm run build` | clean (483.1 kB JS / 139.6 kB gzip) |
+| Production build | `npm run build` | clean — 874.87 kB JS / 247.36 kB gzip (see build-size note below) |
 | Migrations | `alembic current` = `b7e2a94c6f10 (head)` — no new migrations needed | OK |
 | Demo seed + reset | `scripts/seed_demo.py` + `reset_demo.py --yes` (dev env) | verified idempotent, demo-only deletion |
 | Clean clone | §9 above | all 13 steps passed |
+
+### Frontend bundle size — M4 vs. M5 (same-environment comparison)
+
+All four measurements below were reproduced in one environment (Node v24.21.0,
+npm 11.19.0, same `node_modules` for the three M5 trees) by checking out each
+commit and running `vite build`:
+
+| Tree | Commit | JavaScript | Gzip |
+|---|---|---:|---:|
+| M4 | `6caef1e` | 483.07 kB | 139.55 kB |
+| M5 baseline | `960a6a2` | 874.73 kB | 247.34 kB |
+| M5 final baseline | `1299b3e` | 874.87 kB | 247.36 kB |
+| Multipart fix | `9b7e3dd` | 874.96 kB | 247.40 kB |
+
+**The size increase was introduced in M5, not by the multipart fix.** M5 added
+the admin analytics overview, whose charts are drawn with **Recharts** (added to
+`frontend/package.json` in `960a6a2` together with its dependency tree —
+`recharts`, `victory-vendor`, `react-smooth`, `recharts-scale`, `d3-shape`,
+`d3-scale`, `d3-array`, `react-is`). That dependency tree accounts for the jump
+from 483.07 kB to 874.73 kB (+391.66 kB raw, +107.79 kB gzip).
+
+The three M5 trees differ by only ~0.2 kB (874.73 → 874.87 → 874.96 kB), which
+is ordinary content churn, not a size regression. The multipart fix changed
+only `frontend/src/lib/api.ts` and added two test files — it did not add a
+dependency and did not change the bundle beyond that noise.
+
+Vite's chunk-size warning (`Some chunks are larger than 500 kB after
+minification`) is **expected and left in place** for all three M5 trees.
+`build.chunkSizeWarningLimit` has deliberately **not** been raised, so the
+warning continues to surface the real bundle size.
 
 ### Known limitations
 
@@ -773,8 +810,16 @@ by the suite, so no test could observe the wrong body.
      `{"detail":[{"type":"missing","loc":["body","title"], ...}]}`
    - NEW client (real `multipart/form-data`) → **HTTP 201**, donation
      `SEVA-2026-000001` created with the image stored.
-3. **Suites** — frontend **70 passed** (12 files; was 50 / 10 files),
-   backend **157 passed**, production build clean.
+3. **Suites** — frontend **70 passed** (12 files; the M5 checkpoint was
+   50 / 10 files), backend **157 passed**, production build clean at
+   874.96 kB JS / 247.40 kB gzip (unchanged from the M5 baseline within
+   ~0.1 kB — see the bundle-size section above).
+4. **Clean-clone verification from the exact fix commit `9b7e3dd`** — an
+   isolated clone (no `.env`, no databases, no uploads, no venvs carried
+   over) was checked out at `9b7e3dd` and re-run from scratch: backend
+   **157 passed**, frontend **70 passed**, and `scripts/verify_multipart_fix.py`
+   reproduced the old-body **HTTP 422** / real-multipart **HTTP 201** result.
+   The clone was removed afterwards; the original repository was untouched.
 
 ### Known limitations
 
