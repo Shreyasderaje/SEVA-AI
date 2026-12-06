@@ -1,18 +1,28 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
+  ArrowLeft,
   BadgeCheck,
   ImagePlus,
   Info,
   Loader2,
+  MapPin,
+  Package,
   Sparkles,
   X,
 } from "lucide-react";
+import { div } from "motion/react-m";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useForm } from "react-hook-form";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import {
+  DASHBOARD_EASE,
+  DashboardMotionRoot,
+  ErrorBanner,
+  PageHeader,
+} from "@/components/dashboard/DashboardPrimitives";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,6 +48,7 @@ import {
   type DonationCategory,
 } from "@/types/donations";
 
+const m = { div };
 const MAX_IMAGES = 3;
 
 const donationSchema = z
@@ -260,350 +271,527 @@ export function CreateDonationPage() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl">
-      <h1 className="text-2xl font-semibold tracking-tight">Create a donation</h1>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Attach 1–3 photographs. The first photo is the primary image used for the
-        AI category suggestion.
-      </p>
+    <DashboardMotionRoot>
+      <div className="mx-auto flex max-w-3xl flex-col gap-6">
+        <PageHeader
+          eyebrow="New donation"
+          title="Create a donation"
+          description="Attach 1–3 photographs. The first photo is the primary image used for the AI category suggestion."
+          actions={
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="border-[#0B4035]/20 bg-white text-[#071E1A] hover:bg-[#0B4035]/5"
+            >
+              <Link to="/donations">
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                My donations
+              </Link>
+            </Button>
+          }
+        />
 
-      <form onSubmit={handleSubmit(onSubmit)} noValidate className="mt-6 flex flex-col gap-6">
-        {submitError && (
-          <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-            {submitError}
-          </p>
-        )}
+        <form onSubmit={handleSubmit(onSubmit)} noValidate className="flex flex-col gap-6">
+          {submitError && <ErrorBanner message={submitError} />}
 
-        {/* Photographs */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <ImagePlus className="h-4 w-4 text-primary" aria-hidden /> Photographs
-            </CardTitle>
-            <CardDescription>
-              JPEG, PNG, or WebP · up to 5 MB each · 1–3 photos. Location metadata
-              is removed before storage.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            {previews.length > 0 && (
-              <div className="grid grid-cols-3 gap-3">
-                {previews.map((url, index) => (
-                  <div key={url} className="relative overflow-hidden rounded-md border">
-                    <img
-                      src={url}
-                      alt={`Donation photo ${index + 1}`}
-                      className="aspect-square w-full object-cover"
-                    />
-                    {index === 0 ? (
-                      <Badge className="absolute left-1 top-1">Primary</Badge>
-                    ) : (
-                      <Badge variant="muted" className="absolute left-1 top-1">
-                        Supporting
-                      </Badge>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => removeFile(index)}
-                      className="absolute right-1 top-1 rounded-full bg-black/60 p-1 text-white hover:bg-black/80"
-                      aria-label={`Remove photo ${index + 1}`}
-                    >
-                      <X className="h-3 w-3" aria-hidden />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="flex items-center gap-3">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                multiple
-                className="hidden"
-                onChange={onFilesSelected}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={files.length >= MAX_IMAGES}
-              >
-                {files.length === 0 ? "Add photos" : "Add more photos"}
-              </Button>
-              {files.length > 0 && (
-                <span className="text-sm text-muted-foreground">
-                  {files.length}/{MAX_IMAGES} selected
-                </span>
-              )}
-            </div>
-            {fileError && <p className="text-sm text-destructive">{fileError}</p>}
-          </CardContent>
-        </Card>
-
-        {/* AI suggestion */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Sparkles className="h-4 w-4 text-primary" aria-hidden /> Category
-              (AI suggestion)
-            </CardTitle>
-            <CardDescription>
-              The suggestion comes from your primary photo. You always confirm or
-              change the category yourself.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            {checking && (
-              <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Checking your
-                primary photo…
-              </p>
-            )}
-
-            {!checking && modelConfiguredHint && (
-              <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground">
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
-                {modelConfiguredHint}
-              </p>
-            )}
-
-            {!checking && suggestion?.predicted_category && (
-              <div className="flex flex-col gap-3 rounded-md border bg-accent/30 p-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <BadgeCheck className="h-4 w-4 text-primary" aria-hidden />
-                  <span className="text-sm">
-                    Suggested: <strong>{suggestion.predicted_category}</strong>
-                    {suggestion.confidence !== undefined && (
-                      <span className="text-muted-foreground">
-                        {" "}
-                        · {(suggestion.confidence * 100).toFixed(1)}% confidence
-                      </span>
-                    )}
+          {/* Photographs */}
+          <m.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3, ease: DASHBOARD_EASE }}
+          >
+            <Card className="overflow-hidden rounded-2xl border-[#0B4035]/12 bg-white shadow-sm">
+              <CardHeader className="border-b border-[#0B4035]/10 bg-[#F5F0E5]/45 pb-4">
+                <div className="flex items-center justify-between gap-3">
+                  <CardTitle className="flex items-center gap-2.5 text-base font-bold text-[#071E1A]">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#071E1A] text-xs font-bold text-[#B9E4D5]">
+                      01
+                    </span>
+                    <ImagePlus className="h-4 w-4 text-[#16A085]" aria-hidden />
+                    Photographs
+                  </CardTitle>
+                  <span className="text-xs font-medium text-[#0B4035]/70">
+                    Required · 1–3 images
                   </span>
-                  {suggestionUsed && (
-                    <Badge variant="success">Confirmed</Badge>
-                  )}
                 </div>
-                {suggestion.top_alternatives && suggestion.top_alternatives.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 text-sm">
-                    <span className="text-muted-foreground">Alternatives:</span>
-                    {suggestion.top_alternatives.map((alternative) => (
-                      <button
-                        key={alternative.category}
-                        type="button"
-                        className="rounded-full border px-3 py-1 text-xs hover:bg-accent"
-                        onClick={() => useAlternative(alternative.category)}
+                <CardDescription className="text-[#0B4035]/75">
+                  JPEG, PNG, or WebP · up to 5 MB each · 1–3 photos. Location metadata
+                  is removed before storage.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4 pt-5">
+                {previews.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    {previews.map((url, index) => (
+                      <div
+                        key={url}
+                        className="group relative overflow-hidden rounded-xl border border-[#0B4035]/15 bg-[#F5F0E5]/40"
                       >
-                        {alternative.category} · {(alternative.probability * 100).toFixed(1)}%
-                      </button>
+                        <img
+                          src={url}
+                          alt={`Donation photo ${index + 1}`}
+                          className="aspect-square w-full object-cover"
+                        />
+                        {index === 0 ? (
+                          <Badge className="absolute left-2 top-2 bg-[#071E1A] text-[#F1B84B]">
+                            Primary
+                          </Badge>
+                        ) : (
+                          <Badge variant="muted" className="absolute left-2 top-2 bg-white/90 text-[#071E1A]">
+                            Supporting
+                          </Badge>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => removeFile(index)}
+                          className="absolute right-2 top-2 rounded-full bg-[#071E1A]/80 p-1.5 text-white transition hover:bg-[#071E1A]"
+                          aria-label={`Remove photo ${index + 1}`}
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden />
+                        </button>
+                      </div>
                     ))}
                   </div>
-                )}
-                <div>
-                  <Button type="button" size="sm" onClick={useSuggestion}>
-                    Use this suggestion
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="category_code">Confirmed category</Label>
-              <Select id="category_code" aria-invalid={Boolean(errors.category_code)} {...register("category_code")}>
-                <option value="">Choose a category…</option>
-                {categories.map((category) => (
-                  <option key={category.id} value={category.code}>
-                    {category.display_name}
-                  </option>
-                ))}
-              </Select>
-              {errors.category_code && (
-                <p className="text-sm text-destructive">{errors.category_code.message}</p>
-              )}
-            </div>
-
-            {selectedCategory && selectedCategory.subcategories.length > 0 && (
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="subcategory_id">Subcategory (optional)</Label>
-                <Select id="subcategory_id" {...register("subcategory_id")}>
-                  <option value="">None</option>
-                  {selectedCategory.subcategories.map((subcategory) => (
-                    <option key={subcategory.id} value={subcategory.id}>
-                      {subcategory.display_name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Details */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">What are you donating?</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="title">Title</Label>
-              <Input id="title" aria-invalid={Boolean(errors.title)} {...register("title")} />
-              {errors.title && <p className="text-sm text-destructive">{errors.title.message}</p>}
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="description">Description (optional)</Label>
-              <Textarea id="description" {...register("description")} />
-              {errors.description && (
-                <p className="text-sm text-destructive">{errors.description.message}</p>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="quantity">Quantity</Label>
-                <Input
-                  id="quantity"
-                  type="number"
-                  step="any"
-                  min="0"
-                  aria-invalid={Boolean(errors.quantity)}
-                  {...register("quantity")}
-                />
-                {errors.quantity && (
-                  <p className="text-sm text-destructive">{errors.quantity.message}</p>
-                )}
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="unit">Unit</Label>
-                <Select id="unit" {...register("unit")}>
-                  {DONATION_UNITS.map((unit) => (
-                    <option key={unit} value={unit}>{unit}</option>
-                  ))}
-                </Select>
-              </div>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="condition">Condition (optional)</Label>
-              <Select id="condition" {...register("condition")}>
-                <option value="">Not applicable</option>
-                {DONATION_CONDITIONS.map((condition) => (
-                  <option key={condition} value={condition}>{condition}</option>
-                ))}
-              </Select>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Pickup */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Pickup</CardTitle>
-            <CardDescription>
-              An approximate area is enough. Exact coordinates are optional and
-              stored only with your consent.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="pickup_area">Approximate pickup area</Label>
-              <Input
-                id="pickup_area"
-                placeholder="e.g. near Green Park metro"
-                aria-invalid={Boolean(errors.pickup_area)}
-                {...register("pickup_area")}
-              />
-              {errors.pickup_area && (
-                <p className="text-sm text-destructive">{errors.pickup_area.message}</p>
-              )}
-            </div>
-
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="accent-[hsl(var(--primary))]"
-                {...register("use_coordinates")}
-              />
-              I want to provide exact map coordinates
-            </label>
-
-            {useCoordinates && (
-              <div className="flex flex-col gap-3 rounded-md border bg-muted/40 p-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="pickup_latitude">Latitude</Label>
-                    <Input
-                      id="pickup_latitude"
-                      type="number"
-                      step="any"
-                      aria-invalid={Boolean(errors.pickup_latitude)}
-                      {...register("pickup_latitude")}
-                    />
+                ) : (
+                  <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-[#0B4035]/20 bg-[#F5F0E5]/35 px-4 py-6 text-center">
+                    <ImagePlus className="h-6 w-6 text-[#16A085]" aria-hidden />
+                    <p className="text-sm font-medium text-[#071E1A]">
+                      Upload clear photos of the items you are donating
+                    </p>
+                    <p className="text-xs text-[#0B4035]/70">
+                      The first photo becomes the primary cover used for AI category detection.
+                    </p>
                   </div>
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="pickup_longitude">Longitude</Label>
-                    <Input
-                      id="pickup_longitude"
-                      type="number"
-                      step="any"
-                      aria-invalid={Boolean(errors.pickup_longitude)}
-                      {...register("pickup_longitude")}
-                    />
-                  </div>
-                </div>
-                {errors.pickup_latitude && (
-                  <p className="text-sm text-destructive">{errors.pickup_latitude.message}</p>
                 )}
-                {errors.pickup_longitude && (
-                  <p className="text-sm text-destructive">{errors.pickup_longitude.message}</p>
-                )}
-                <label className="flex items-center gap-2 text-sm">
+
+                <div className="flex flex-wrap items-center gap-3">
                   <input
-                    type="checkbox"
-                    className="accent-[hsl(var(--primary))]"
-                    aria-invalid={Boolean(errors.location_consent)}
-                    {...register("location_consent")}
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    multiple
+                    className="hidden"
+                    onChange={onFilesSelected}
                   />
-                  I consent to SEVA-AI storing these coordinates for pickup
-                  coordination.
-                </label>
-                {errors.location_consent && (
-                  <p className="text-sm text-destructive">
-                    {errors.location_consent.message}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={files.length >= MAX_IMAGES}
+                    className="border-[#0B4035]/25 bg-white text-[#071E1A] hover:bg-[#0B4035]/5"
+                  >
+                    <ImagePlus className="h-4 w-4 text-[#16A085]" aria-hidden />
+                    {files.length === 0 ? "Add photos" : "Add more photos"}
+                  </Button>
+                  {files.length > 0 && (
+                    <span className="rounded-full bg-[#0B4035]/8 px-3 py-1 text-xs font-semibold text-[#0B4035]">
+                      {files.length}/{MAX_IMAGES} selected
+                    </span>
+                  )}
+                </div>
+                {fileError && <p className="text-sm font-medium text-destructive">{fileError}</p>}
+              </CardContent>
+            </Card>
+          </m.div>
+
+          {/* AI suggestion & Confirmed category */}
+          <m.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3, delay: 0.05, ease: DASHBOARD_EASE }}
+          >
+            <Card className="overflow-hidden rounded-2xl border-[#0B4035]/12 bg-white shadow-sm">
+              <CardHeader className="border-b border-[#0B4035]/10 bg-[#F5F0E5]/45 pb-4">
+                <div className="flex items-center justify-between gap-3">
+                  <CardTitle className="flex items-center gap-2.5 text-base font-bold text-[#071E1A]">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#071E1A] text-xs font-bold text-[#B9E4D5]">
+                      02
+                    </span>
+                    <Sparkles className="h-4 w-4 text-[#16A085]" aria-hidden />
+                    Category (AI suggestion)
+                  </CardTitle>
+                  <Badge className="border border-[#F1B84B]/40 bg-[#F1B84B]/18 text-[#071E1A]">
+                    You confirm
+                  </Badge>
+                </div>
+                <CardDescription className="text-[#0B4035]/75">
+                  The suggestion comes from your primary photo. You always confirm or
+                  change the category yourself.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4 pt-5">
+                {checking && (
+                  <p className="flex items-center gap-2 rounded-xl border border-[#16A085]/25 bg-[#16A085]/8 px-3.5 py-2.5 text-sm font-medium text-[#0B4035]">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#16A085]" aria-hidden />{" "}
+                    Checking your primary photo…
                   </p>
                 )}
-              </div>
-            )}
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="pickup_window_start">Window start (optional)</Label>
-                <Input
-                  id="pickup_window_start"
-                  type="datetime-local"
-                  {...register("pickup_window_start")}
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="pickup_window_end">Window end (optional)</Label>
-                <Input
-                  id="pickup_window_end"
-                  type="datetime-local"
-                  {...register("pickup_window_end")}
-                />
-                {errors.pickup_window_end && (
-                  <p className="text-sm text-destructive">{errors.pickup_window_end.message}</p>
+                {!checking && modelConfiguredHint && (
+                  <p className="flex items-start gap-2 rounded-xl border border-[#F1B84B]/45 bg-[#F1B84B]/14 px-3.5 py-2.5 text-sm text-[#071E1A]">
+                    <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#0B4035]" aria-hidden />
+                    {modelConfiguredHint}
+                  </p>
                 )}
-              </div>
-            </div>
-          </CardContent>
-        </Card>
 
-        <div className="flex justify-end gap-3">
-          <Button type="submit" size="lg" disabled={isSubmitting}>
-            {isSubmitting ? "Submitting…" : "Submit donation"}
-          </Button>
-        </div>
-      </form>
-    </div>
+                {!checking && suggestion?.predicted_category && (
+                  <div className="flex flex-col gap-3 rounded-xl border border-[#16A085]/30 bg-gradient-to-br from-[#071E1A] to-[#0B4035] p-4 text-[#F5F0E5] shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <BadgeCheck className="h-4 w-4 text-[#F1B84B]" aria-hidden />
+                        <span className="text-sm">
+                          Suggested:{" "}
+                          <strong className="text-white">
+                            {suggestion.predicted_category}
+                          </strong>
+                          {suggestion.confidence !== undefined && (
+                            <span className="text-[#B9E4D5]">
+                              {" "}
+                              · {(suggestion.confidence * 100).toFixed(1)}% confidence
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      {suggestionUsed && (
+                        <Badge variant="success" className="bg-[#16A085] text-white">
+                          Confirmed
+                        </Badge>
+                      )}
+                    </div>
+                    {suggestion.top_alternatives && suggestion.top_alternatives.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 text-sm">
+                        <span className="text-xs font-medium uppercase tracking-wider text-[#B9E4D5]/80">
+                          Alternatives:
+                        </span>
+                        {suggestion.top_alternatives.map((alternative) => (
+                          <button
+                            key={alternative.category}
+                            type="button"
+                            className="rounded-full border border-[#B9E4D5]/25 bg-white/10 px-3 py-1 text-xs font-medium text-[#F5F0E5] transition hover:bg-white/20"
+                            onClick={() => useAlternative(alternative.category)}
+                          >
+                            {alternative.category} · {(alternative.probability * 100).toFixed(1)}%
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={useSuggestion}
+                        className="bg-[#F1B84B] text-[#071E1A] hover:bg-[#f4c66c]"
+                      >
+                        Use this suggestion
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-4 rounded-xl border border-[#0B4035]/10 bg-[#F5F0E5]/35 p-4 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5 sm:col-span-2">
+                    <Label htmlFor="category_code" className="text-[#071E1A]">
+                      Confirmed category
+                    </Label>
+                    <Select
+                      id="category_code"
+                      aria-invalid={Boolean(errors.category_code)}
+                      className="border-[#0B4035]/20 bg-white"
+                      {...register("category_code")}
+                    >
+                      <option value="">Choose a category…</option>
+                      {categories.map((category) => (
+                        <option key={category.id} value={category.code}>
+                          {category.display_name}
+                        </option>
+                      ))}
+                    </Select>
+                    {errors.category_code && (
+                      <p className="text-sm font-medium text-destructive">
+                        {errors.category_code.message}
+                      </p>
+                    )}
+                  </div>
+
+                  {selectedCategory && selectedCategory.subcategories.length > 0 && (
+                    <div className="flex flex-col gap-1.5 sm:col-span-2">
+                      <Label htmlFor="subcategory_id" className="text-[#071E1A]">
+                        Subcategory (optional)
+                      </Label>
+                      <Select
+                        id="subcategory_id"
+                        className="border-[#0B4035]/20 bg-white"
+                        {...register("subcategory_id")}
+                      >
+                        <option value="">None</option>
+                        {selectedCategory.subcategories.map((subcategory) => (
+                          <option key={subcategory.id} value={subcategory.id}>
+                            {subcategory.display_name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          </m.div>
+
+          {/* Details */}
+          <m.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3, delay: 0.1, ease: DASHBOARD_EASE }}
+          >
+            <Card className="overflow-hidden rounded-2xl border-[#0B4035]/12 bg-white shadow-sm">
+              <CardHeader className="border-b border-[#0B4035]/10 bg-[#F5F0E5]/45 pb-4">
+                <CardTitle className="flex items-center gap-2.5 text-base font-bold text-[#071E1A]">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#071E1A] text-xs font-bold text-[#B9E4D5]">
+                    03
+                  </span>
+                  <Package className="h-4 w-4 text-[#16A085]" aria-hidden />
+                  What are you donating?
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4 pt-5">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="title" className="text-[#071E1A]">
+                    Title
+                  </Label>
+                  <Input
+                    id="title"
+                    aria-invalid={Boolean(errors.title)}
+                    className="border-[#0B4035]/20 bg-white"
+                    {...register("title")}
+                  />
+                  {errors.title && (
+                    <p className="text-sm font-medium text-destructive">{errors.title.message}</p>
+                  )}
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="description" className="text-[#071E1A]">
+                    Description (optional)
+                  </Label>
+                  <Textarea
+                    id="description"
+                    className="border-[#0B4035]/20 bg-white"
+                    {...register("description")}
+                  />
+                  {errors.description && (
+                    <p className="text-sm font-medium text-destructive">
+                      {errors.description.message}
+                    </p>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="quantity" className="text-[#071E1A]">
+                      Quantity
+                    </Label>
+                    <Input
+                      id="quantity"
+                      type="number"
+                      step="any"
+                      min="0"
+                      aria-invalid={Boolean(errors.quantity)}
+                      className="border-[#0B4035]/20 bg-white"
+                      {...register("quantity")}
+                    />
+                    {errors.quantity && (
+                      <p className="text-sm font-medium text-destructive">
+                        {errors.quantity.message}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="unit" className="text-[#071E1A]">
+                      Unit
+                    </Label>
+                    <Select
+                      id="unit"
+                      className="border-[#0B4035]/20 bg-white"
+                      {...register("unit")}
+                    >
+                      {DONATION_UNITS.map((unit) => (
+                        <option key={unit} value={unit}>{unit}</option>
+                      ))}
+                    </Select>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="condition" className="text-[#071E1A]">
+                    Condition (optional)
+                  </Label>
+                  <Select
+                    id="condition"
+                    className="border-[#0B4035]/20 bg-white"
+                    {...register("condition")}
+                  >
+                    <option value="">Not applicable</option>
+                    {DONATION_CONDITIONS.map((condition) => (
+                      <option key={condition} value={condition}>{condition}</option>
+                    ))}
+                  </Select>
+                </div>
+              </CardContent>
+            </Card>
+          </m.div>
+
+          {/* Pickup */}
+          <m.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3, delay: 0.14, ease: DASHBOARD_EASE }}
+          >
+            <Card className="overflow-hidden rounded-2xl border-[#0B4035]/12 bg-white shadow-sm">
+              <CardHeader className="border-b border-[#0B4035]/10 bg-[#F5F0E5]/45 pb-4">
+                <CardTitle className="flex items-center gap-2.5 text-base font-bold text-[#071E1A]">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#071E1A] text-xs font-bold text-[#B9E4D5]">
+                    04
+                  </span>
+                  <MapPin className="h-4 w-4 text-[#16A085]" aria-hidden />
+                  Pickup
+                </CardTitle>
+                <CardDescription className="text-[#0B4035]/75">
+                  An approximate area is enough. Exact coordinates are optional and
+                  stored only with your consent.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4 pt-5">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="pickup_area" className="text-[#071E1A]">
+                    Approximate pickup area
+                  </Label>
+                  <Input
+                    id="pickup_area"
+                    placeholder="e.g. near Green Park metro"
+                    aria-invalid={Boolean(errors.pickup_area)}
+                    className="border-[#0B4035]/20 bg-white"
+                    {...register("pickup_area")}
+                  />
+                  {errors.pickup_area && (
+                    <p className="text-sm font-medium text-destructive">
+                      {errors.pickup_area.message}
+                    </p>
+                  )}
+                </div>
+
+                <label className="flex items-center gap-2.5 text-sm font-medium text-[#071E1A]">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-[#0B4035]"
+                    {...register("use_coordinates")}
+                  />
+                  I want to provide exact map coordinates
+                </label>
+
+                {useCoordinates && (
+                  <div className="flex flex-col gap-3 rounded-xl border border-[#0B4035]/15 bg-[#F5F0E5]/55 p-4">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="pickup_latitude" className="text-[#071E1A]">
+                          Latitude
+                        </Label>
+                        <Input
+                          id="pickup_latitude"
+                          type="number"
+                          step="any"
+                          aria-invalid={Boolean(errors.pickup_latitude)}
+                          className="border-[#0B4035]/20 bg-white"
+                          {...register("pickup_latitude")}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="pickup_longitude" className="text-[#071E1A]">
+                          Longitude
+                        </Label>
+                        <Input
+                          id="pickup_longitude"
+                          type="number"
+                          step="any"
+                          aria-invalid={Boolean(errors.pickup_longitude)}
+                          className="border-[#0B4035]/20 bg-white"
+                          {...register("pickup_longitude")}
+                        />
+                      </div>
+                    </div>
+                    {errors.pickup_latitude && (
+                      <p className="text-sm font-medium text-destructive">
+                        {errors.pickup_latitude.message}
+                      </p>
+                    )}
+                    {errors.pickup_longitude && (
+                      <p className="text-sm font-medium text-destructive">
+                        {errors.pickup_longitude.message}
+                      </p>
+                    )}
+                    <label className="flex items-center gap-2.5 text-sm text-[#071E1A]">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-[#0B4035]"
+                        aria-invalid={Boolean(errors.location_consent)}
+                        {...register("location_consent")}
+                      />
+                      I consent to SEVA-AI storing these coordinates for pickup
+                      coordination.
+                    </label>
+                    {errors.location_consent && (
+                      <p className="text-sm font-medium text-destructive">
+                        {errors.location_consent.message}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="pickup_window_start" className="text-[#071E1A]">
+                      Window start (optional)
+                    </Label>
+                    <Input
+                      id="pickup_window_start"
+                      type="datetime-local"
+                      className="border-[#0B4035]/20 bg-white"
+                      {...register("pickup_window_start")}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="pickup_window_end" className="text-[#071E1A]">
+                      Window end (optional)
+                    </Label>
+                    <Input
+                      id="pickup_window_end"
+                      type="datetime-local"
+                      className="border-[#0B4035]/20 bg-white"
+                      {...register("pickup_window_end")}
+                    />
+                    {errors.pickup_window_end && (
+                      <p className="text-sm font-medium text-destructive">
+                        {errors.pickup_window_end.message}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </m.div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#0B4035]/12 bg-white px-5 py-4 shadow-sm">
+            <p className="text-xs text-[#0B4035]/75">
+              Once submitted, verified organizations matching your category and area will see your donation.
+            </p>
+            <Button
+              type="submit"
+              size="lg"
+              disabled={isSubmitting}
+              className="bg-[#071E1A] text-white shadow-sm hover:bg-[#0B4035] active:scale-[0.99]"
+            >
+              {isSubmitting ? "Submitting…" : "Submit donation"}
+            </Button>
+          </div>
+        </form>
+      </div>
+    </DashboardMotionRoot>
   );
 }

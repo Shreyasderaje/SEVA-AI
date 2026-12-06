@@ -3,6 +3,10 @@
 import { MapPin, ShieldCheck, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import {
+  ErrorBanner,
+  LoadingSkeleton,
+} from "@/components/dashboard/DashboardPrimitives";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -11,7 +15,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/form-controls";
 import { apiFetch } from "@/lib/api";
 import type { MatchResult } from "@/types/needs";
 
@@ -57,44 +60,40 @@ export function DonationMatches({ donationId }: { donationId: string }) {
 
   if (loading) {
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Recommended organizations</CardTitle>
+      <Card className="overflow-hidden rounded-2xl border-[#0B4035]/12 bg-white shadow-sm">
+        <CardHeader className="border-b border-[#0B4035]/10 bg-[#F5F0E5]/45 pb-4">
+          <CardTitle className="flex items-center gap-2 text-base font-bold text-[#071E1A]">
+            <Sparkles className="h-4 w-4 text-[#16A085]" aria-hidden />
+            Recommended organizations
+          </CardTitle>
         </CardHeader>
-        <CardContent className="flex flex-col gap-2">
-          <Skeleton className="h-20 w-full" />
-          <Skeleton className="h-20 w-full" />
+        <CardContent className="pt-5">
+          <LoadingSkeleton rows={2} />
         </CardContent>
       </Card>
     );
   }
 
   if (error) {
-    return (
-      <Card>
-        <CardContent className="flex items-center justify-between gap-4 p-4">
-          <p role="alert" className="text-sm text-destructive">{error}</p>
-        </CardContent>
-      </Card>
-    );
+    return <ErrorBanner message={error} />;
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Sparkles className="h-4 w-4 text-primary" aria-hidden /> Recommended
+    <Card className="overflow-hidden rounded-2xl border-[#0B4035]/12 bg-white shadow-sm">
+      <CardHeader className="border-b border-[#0B4035]/10 bg-[#F5F0E5]/45 pb-4">
+        <CardTitle className="flex items-center gap-2 text-base font-bold text-[#071E1A]">
+          <Sparkles className="h-4 w-4 text-[#16A085]" aria-hidden /> Recommended
           organizations
         </CardTitle>
-        <CardDescription>
+        <CardDescription className="text-[#0B4035]/75">
           Rule-based, explainable matching — never machine learning. Scores combine
           compatibility, urgency, distance, quantity fit, and timing.
         </CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">
+      <CardContent className="flex flex-col gap-4 pt-5">
         {result && result.eligible.length === 0 && (
-          <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
-            <p className="font-medium text-foreground">
+          <div className="rounded-xl border border-dashed border-[#0B4035]/20 bg-[#F5F0E5]/55 p-4 text-sm text-[#0B4035]/80">
+            <p className="font-semibold text-[#071E1A]">
               No eligible organizations right now.
             </p>
             <p className="mt-1">
@@ -112,36 +111,42 @@ export function DonationMatches({ donationId }: { donationId: string }) {
         )}
 
         {result?.eligible.map((candidate) => (
-          <div key={candidate.need_id} className="rounded-md border p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            key={candidate.need_id}
+            className="rounded-xl border border-[#0B4035]/12 bg-[#F5F0E5]/25 p-4 transition-colors hover:border-[#16A085]/35"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <p className="flex items-center gap-2 font-medium">
-                  <ShieldCheck className="h-4 w-4 text-success" aria-hidden />
-                  {candidate.organization_name}
+                <div className="flex flex-wrap items-center gap-2 font-semibold text-[#071E1A]">
+                  <ShieldCheck className="h-4 w-4 text-[#16A085]" aria-hidden />
+                  <span>{candidate.organization_name}</span>
                   <Badge variant="success" className="text-[10px]">
                     verified
                   </Badge>
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground">
+                </div>
+                <p className="mt-0.5 text-xs text-[#0B4035]/75">
                   Need: {candidate.need_title} · {candidate.remaining_quantity}{" "}
                   {candidate.unit} remaining
                 </p>
               </div>
-              <div className="text-right">
-                <p className="text-lg font-semibold text-primary">
+              <div className="rounded-xl bg-[#071E1A] px-3 py-1.5 text-right text-white">
+                <p className="text-lg font-bold leading-tight text-[#F1B84B]">
                   {candidate.score.toFixed(1)}
                 </p>
-                <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                <p className="text-[10px] uppercase tracking-wider text-[#B9E4D5]">
                   match score
                 </p>
               </div>
             </div>
 
-            <div className="mt-3 grid grid-cols-2 gap-1.5 text-xs sm:grid-cols-5">
+            <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
               {Object.entries(candidate.factors).map(([name, factor]) => (
-                <div key={name} className="rounded bg-muted/50 px-2 py-1.5">
-                  <p className="text-muted-foreground">{FACTOR_LABELS[name] ?? name}</p>
-                  <p className="font-medium">
+                <div
+                  key={name}
+                  className="rounded-lg border border-[#0B4035]/10 bg-white px-2.5 py-2"
+                >
+                  <p className="text-[#0B4035]/70">{FACTOR_LABELS[name] ?? name}</p>
+                  <p className="mt-0.5 font-semibold text-[#071E1A]">
                     {factor.score.toFixed(2)} × {factor.weight.toFixed(2)} ={" "}
                     {factor.weighted.toFixed(2)}
                   </p>
@@ -149,11 +154,11 @@ export function DonationMatches({ donationId }: { donationId: string }) {
               ))}
             </div>
 
-            <ul className="mt-3 list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+            <ul className="mt-3 list-disc space-y-1 pl-5 text-xs text-[#0B4035]/80">
               {candidate.reasons.map((reason) => (
                 <li key={reason}>
                   {reason === "Distance could not be calculated." && (
-                    <MapPin className="mr-1 inline h-3 w-3" aria-hidden />
+                    <MapPin className="mr-1 inline h-3 w-3 text-[#16A085]" aria-hidden />
                   )}
                   {reason}
                 </li>

@@ -97,8 +97,24 @@ describe("DonorDashboardPage", () => {
     expect(screen.getByText("3", { selector: ".text-3xl" })).toBeInTheDocument();
 
     expect(await screen.findByText("Winter jackets")).toBeInTheDocument();
+    expect(screen.getByText("6 total donations")).toBeInTheDocument();
+    expect(screen.getByText("Showing your 1 most recent listing.")).toBeInTheDocument();
     expect(screen.getByText(/SEVA-2026-000042/)).toBeInTheDocument();
     expect(screen.getByText("accepted")).toBeInTheDocument();
+  });
+
+  it("uses singular grammar for 1 total donation", async () => {
+    summaryMock.mockResolvedValueOnce({ active: 1, accepted: 0, completed: 0, total: 1 });
+    listMock.mockResolvedValueOnce({
+      items: [DONATION],
+      total: 1,
+      page: 1,
+      page_size: 5,
+    });
+    renderDashboard();
+
+    expect(await screen.findByText("1 total donation")).toBeInTheDocument();
+    expect(screen.getByText("Showing your 1 most recent listing.")).toBeInTheDocument();
   });
 
   it("shows an actionable empty state for a new donor", async () => {
