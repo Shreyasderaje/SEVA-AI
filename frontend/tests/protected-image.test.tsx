@@ -19,6 +19,7 @@ describe("ProtectedImage", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     globalThis.fetch = originalFetch;
     URL.createObjectURL = originalCreateObjectURL;
     URL.revokeObjectURL = originalRevokeObjectURL;
@@ -144,19 +145,142 @@ describe("ProtectedImage", () => {
     });
   });
 
-  it("openAuthorizedUrl fetches protected endpoint with Bearer token and opens Blob tab", async () => {
+  it("openAuthorizedUrl synchronously opens tab, severs opener, fetches with Bearer token, navigates to Blob URL, and schedules cleanup", async () => {
+    vi.useFakeTimers();
     localStorage.setItem(TOKEN_STORAGE_KEY, "doc-jwt-token");
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(new Blob(["pdf"], { type: "application/pdf" }), { status: 200 }),
     );
     globalThis.fetch = fetchMock;
-    const openSpy = vi.spyOn(window, "open").mockReturnValue({} as Window);
+
+    const replaceSpy = vi.fn();
+    const closeSpy = vi.fn();
+    const mockTab = {
+      opener: window,
+      location: { replace: replaceSpy, href: "about:blank" },
+      close: closeSpy,
+    } as unknown as Window;
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(mockTab);
 
     const ok = await openAuthorizedUrl("/api/organizations/org-1/verification-document");
+
     expect(ok).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith("", "_blank");
+    expect(mockTab.opener).toBeNull();
     expect(fetchMock).toHaveBeenCalledWith("/api/organizations/org-1/verification-document", {
       headers: { Authorization: "Bearer doc-jwt-token" },
     });
-    expect(openSpy).toHaveBeenCalledWith("blob:http://localhost/img-1", "_blank", "noopener,noreferrer");
+    expect(replaceSpy).toHaveBeenCalledWith("blob:http://localhost/img-1");
+    expect(closeSpy).not.toHaveBeenCalled();
+
+    // Blob URL should remain alive right after opening, then revoke cleanly on timer.
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(60_000);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:http://localhost/img-1");
+  });
+
+  it("openAuthorizedUrl respects actual browser noopener null-return semantics on external URLs without false errors", async () => {
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock;
+    // Browsers intentionally return null when "noopener,noreferrer" succeeds.
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    const ok = await openAuthorizedUrl("https://example.org/docs/guide.pdf");
+
+    expect(ok).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://example.org/docs/guide.pdf",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("openAuthorizedUrl detects genuine popup blocking and skips fetch", async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, "doc-jwt-token");
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock;
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    const ok = await openAuthorizedUrl("/api/organizations/org-1/verification-document");
+
+    expect(ok).toBe(false);
+    expect(openSpy).toHaveBeenCalledWith("", "_blank");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("openAuthorizedUrl aborts cleanly before opening tab when token is missing", async () => {
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock;
+    const openSpy = vi.spyOn(window, "open");
+
+    const ok = await openAuthorizedUrl("/api/organizations/org-1/verification-document");
+
+    expect(ok).toBe(false);
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("openAuthorizedUrl closes empty tab and returns false on 401 unauthorized response", async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, "expired-token");
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
+    const closeSpy = vi.fn();
+    const mockTab = {
+      opener: window,
+      location: { replace: vi.fn(), href: "about:blank" },
+      close: closeSpy,
+    } as unknown as Window;
+    vi.spyOn(window, "open").mockReturnValue(mockTab);
+
+    const ok = await openAuthorizedUrl("/api/payments/pay-1/receipt");
+
+    expect(ok).toBe(false);
+    expect(mockTab.opener).toBeNull();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("openAuthorizedUrl closes empty tab and returns false when document fetch fails", async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, "doc-jwt-token");
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error("Network failure"));
+    const closeSpy = vi.fn();
+    const mockTab = {
+      opener: window,
+      location: { replace: vi.fn(), href: "about:blank" },
+      close: closeSpy,
+    } as unknown as Window;
+    vi.spyOn(window, "open").mockReturnValue(mockTab);
+
+    const ok = await openAuthorizedUrl("/api/organizations/org-1/verification-document");
+
+    expect(ok).toBe(false);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("openAuthorizedUrl revokes Blob URL immediately and closes tab if navigation fails", async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, "doc-jwt-token");
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(new Blob(["pdf"], { type: "application/pdf" }), { status: 200 }),
+    );
+    const closeSpy = vi.fn();
+    const mockTab = {
+      opener: window,
+      location: {
+        replace: vi.fn(() => {
+          throw new Error("Navigation blocked");
+        }),
+        href: "about:blank",
+      },
+      close: closeSpy,
+    } as unknown as Window;
+    vi.spyOn(window, "open").mockReturnValue(mockTab);
+
+    const ok = await openAuthorizedUrl("/api/organizations/org-1/verification-document");
+
+    expect(ok).toBe(false);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:http://localhost/img-1");
+    expect(closeSpy).toHaveBeenCalledTimes(1);
   });
 });

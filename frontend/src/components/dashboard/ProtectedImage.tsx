@@ -28,38 +28,72 @@ function isProtectedApiImage(src: string): boolean {
   return false;
 }
 
+function revokeBlobUrl(objectUrl: string): void {
+  if (typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function closeWindowSafely(win: Window): void {
+  try {
+    if (typeof win.close === "function") {
+      win.close();
+    }
+  } catch {
+    // Ignore close errors on restricted window handles.
+  }
+}
+
 /**
  * Fetches a protected `/api/...` file using the stored Bearer token and opens it
  * in a new tab via an ephemeral Blob URL without exposing the JWT in any URL or DOM.
  */
 export async function openAuthorizedUrl(url: string): Promise<boolean> {
   if (!isProtectedApiImage(url)) {
+    // Browsers intentionally return null when "noopener" is set, even on success.
     window.open(url, "_blank", "noopener,noreferrer");
     return true;
   }
   const token = getStoredToken();
   if (!token) return false;
+
+  // Open synchronously during user activation without "noopener" so we retain
+  // a handle to navigate the tab, then immediately sever the opener reference.
+  const tab = window.open("", "_blank");
+  if (!tab) return false;
+  try {
+    tab.opener = null;
+  } catch {
+    // Ignore non-writable opener mocks or browser restrictions.
+  }
+
   try {
     const response = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (!response.ok) return false;
+    if (!response.ok) {
+      closeWindowSafely(tab);
+      return false;
+    }
     const blob = await response.blob();
     const objectUrl = URL.createObjectURL(blob);
-    const opened = window.open(objectUrl, "_blank", "noopener,noreferrer");
-    if (!opened) {
-      if (typeof URL.revokeObjectURL === "function") {
-        URL.revokeObjectURL(objectUrl);
+    try {
+      if (tab.location && typeof tab.location.replace === "function") {
+        tab.location.replace(objectUrl);
+      } else if (tab.location) {
+        tab.location.href = objectUrl;
       }
+    } catch {
+      revokeBlobUrl(objectUrl);
+      closeWindowSafely(tab);
       return false;
     }
     window.setTimeout(() => {
-      if (typeof URL.revokeObjectURL === "function") {
-        URL.revokeObjectURL(objectUrl);
-      }
+      revokeBlobUrl(objectUrl);
     }, 60_000);
     return true;
   } catch {
+    closeWindowSafely(tab);
     return false;
   }
 }
