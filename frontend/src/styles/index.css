@@ -36,9 +36,116 @@
 
   html {
     -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
   }
 
   body {
     @apply bg-background text-foreground font-sans;
+    overflow-x: clip;
+  }
+}
+
+@keyframes seva-ambient-drift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(18px, -14px, 0) scale(1.05);
+  }
+  100% {
+    transform: translate3d(-12px, 10px, 0) scale(0.98);
+  }
+}
+
+@keyframes seva-ambient-drift-alt {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-20px, 12px, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(14px, -10px, 0) scale(0.97);
+  }
+}
+
+@keyframes seva-float-slow {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -7px, 0);
+  }
+}
+
+.seva-ambient-blob {
+  animation: seva-ambient-drift 18s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.seva-ambient-blob-alt {
+  animation: seva-ambient-drift-alt 22s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.seva-float-slow {
+  animation: seva-float-slow 6.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.seva-cta-shine {
+  transform: translateX(-140%) skewX(-20deg);
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.group:hover .seva-cta-shine,
+.group:focus-visible .seva-cta-shine {
+  transform: translateX(260%) skewX(-20deg);
+}
+
+@keyframes seva-scan-beam {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  80% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(280%);
+    opacity: 0;
+  }
+}
+
+.seva-scan-beam {
+  animation: seva-scan-beam 1.35s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.seva-dot-grid-dark {
+  background-image: radial-gradient(rgba(185, 228, 213, 0.14) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.seva-dot-grid-ivory {
+  background-image: radial-gradient(rgba(11, 64, 53, 0.12) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seva-ambient-blob,
+  .seva-ambient-blob-alt,
+  .seva-float-slow,
+  .seva-scan-beam {
+    animation: none;
+    will-change: auto;
+  }
+
+  .seva-cta-shine {
+    display: none;
   }
 }
