@@ -3,7 +3,11 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { openAuthorizedUrl, ProtectedImage } from "@/components/dashboard/ProtectedImage";
+import {
+  isProtectedApiImage,
+  openAuthorizedUrl,
+  ProtectedImage,
+} from "@/components/dashboard/ProtectedImage";
 import { TOKEN_STORAGE_KEY } from "@/lib/api";
 
 describe("ProtectedImage", () => {
@@ -20,6 +24,7 @@ describe("ProtectedImage", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.unstubAllEnvs();
     globalThis.fetch = originalFetch;
     URL.createObjectURL = originalCreateObjectURL;
     URL.revokeObjectURL = originalRevokeObjectURL;
@@ -282,5 +287,85 @@ describe("ProtectedImage", () => {
     expect(ok).toBe(false);
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:http://localhost/img-1");
     expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("isProtectedApiImage classifies relative, configured Render origin, and unrelated external URLs accurately", () => {
+    vi.stubEnv("VITE_API_BASE_URL", "");
+    expect(isProtectedApiImage("/api/images/abc")).toBe(true);
+    expect(isProtectedApiImage("https://seva-api.onrender.com/api/images/abc")).toBe(false);
+    expect(isProtectedApiImage("https://cdn.example.com/photo.jpg")).toBe(false);
+    expect(isProtectedApiImage("blob:http://localhost/1")).toBe(false);
+    expect(isProtectedApiImage("data:image/png;base64,AA")).toBe(false);
+
+    vi.stubEnv("VITE_API_BASE_URL", "https://seva-api.onrender.com/");
+    expect(isProtectedApiImage("/api/images/abc")).toBe(true);
+    expect(isProtectedApiImage("https://seva-api.onrender.com/api/images/abc")).toBe(true);
+    expect(
+      isProtectedApiImage(
+        "https://seva-api.onrender.com/api/organizations/1/verification-document?dl=1",
+      ),
+    ).toBe(true);
+    // Unrelated external origin with `/api/` path must never receive our Bearer token.
+    expect(isProtectedApiImage("https://untrusted.example.com/api/images/abc")).toBe(false);
+  });
+
+  it("fetches relative and cross-origin protected images with Authorization when VITE_API_BASE_URL is configured", async () => {
+    vi.stubEnv("VITE_API_BASE_URL", "https://seva-api.onrender.com/");
+    localStorage.setItem(TOKEN_STORAGE_KEY, "cross-origin-jwt");
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(new Blob(["jpeg"], { type: "image/jpeg" }), { status: 200 }),
+    );
+    globalThis.fetch = fetchMock;
+
+    render(<ProtectedImage src="/api/images/photo-99" alt="Cross origin photo" />);
+    const img = await screen.findByRole("img", { name: "Cross origin photo" });
+    expect(img).toHaveAttribute("src", "blob:http://localhost/img-1");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://seva-api.onrender.com/api/images/photo-99",
+      expect.objectContaining({
+        headers: { Authorization: "Bearer cross-origin-jwt" },
+      }),
+    );
+
+    // Unrelated external image renders directly without triggering authorized fetch.
+    fetchMock.mockClear();
+    render(<ProtectedImage src="https://cdn.example.com/public.png" alt="External public" />);
+    const pubImg = await screen.findByRole("img", { name: "External public" });
+    expect(pubImg).toHaveAttribute("src", "https://cdn.example.com/public.png");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("openAuthorizedUrl fetches cross-origin Render document endpoints with Bearer token", async () => {
+    vi.stubEnv("VITE_API_BASE_URL", "https://seva-api.onrender.com/");
+    localStorage.setItem(TOKEN_STORAGE_KEY, "cross-origin-doc-jwt");
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(new Blob(["%PDF"], { type: "application/pdf" }), { status: 200 }),
+      ),
+    );
+    globalThis.fetch = fetchMock;
+
+    const replaceSpy = vi.fn();
+    const mockTab = {
+      opener: window,
+      location: { replace: replaceSpy, href: "about:blank" },
+      close: vi.fn(),
+    } as unknown as Window;
+    vi.spyOn(window, "open").mockReturnValue(mockTab);
+
+    const okRel = await openAuthorizedUrl("/api/organizations/org-2/verification-document");
+    expect(okRel).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://seva-api.onrender.com/api/organizations/org-2/verification-document",
+      { headers: { Authorization: "Bearer cross-origin-doc-jwt" } },
+    );
+
+    fetchMock.mockClear();
+    const okAbs = await openAuthorizedUrl("https://seva-api.onrender.com/api/payments/p1/receipt");
+    expect(okAbs).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://seva-api.onrender.com/api/payments/p1/receipt",
+      { headers: { Authorization: "Bearer cross-origin-doc-jwt" } },
+    );
   });
 });

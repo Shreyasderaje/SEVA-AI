@@ -8,8 +8,7 @@ Authorization rules (§9):
   owning organization and admins — never through public URLs.
 """
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -39,7 +38,11 @@ from app.schemas.organization import (
 )
 from app.services.audit import log_audit
 from app.services.organization_access import get_own_organization
-from app.services.storage import resolve_stored_path, save_verification_document
+from app.services.storage import (
+    build_stored_file_response,
+    delete_stored_objects,
+    save_verification_document,
+)
 
 router = APIRouter(prefix="/api/organizations", tags=["organizations"])
 
@@ -98,25 +101,30 @@ async def apply(
     db.flush()  # assigns organization.id for the storage layout
 
     # Validate + store the document under the real organization id. A 422 here
-    # propagates before commit, so no partial rows or orphan files remain.
+    # propagates before commit, and any later DB error cleans up the object.
     stored = await save_verification_document(document, organization.id)
-    db.add(
-        OrganizationDocument(
-            organization_id=organization.id,
-            document_type="verification",
-            stored_path=stored.stored_path,
+    try:
+        db.add(
+            OrganizationDocument(
+                organization_id=organization.id,
+                document_type="verification",
+                stored_path=stored.stored_path,
+            )
         )
-    )
-    log_audit(
-        db,
-        actor_user_id=user.id,
-        action="organization.apply",
-        target_type="organization",
-        target_id=organization.id,
-        note=f"Application submitted for {organization.name}",
-        ip=request.client.host if request.client else None,
-    )
-    db.commit()
+        log_audit(
+            db,
+            actor_user_id=user.id,
+            action="organization.apply",
+            target_type="organization",
+            target_id=organization.id,
+            note=f"Application submitted for {organization.name}",
+            ip=request.client.host if request.client else None,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        await delete_stored_objects([stored.stored_path])
+        raise
     db.refresh(organization)
     return OrganizationApplicationOut.model_validate(organization)
 
@@ -130,10 +138,10 @@ def my_application(
 
 
 @router.get("/me/document")
-def my_verification_document(
+async def my_verification_document(
     user: User = Depends(require_roles(ROLE_ORGANIZATION)),
     db: Session = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     organization = _get_own_organization(db, user)
     document = db.scalar(
         select(OrganizationDocument).where(
@@ -143,8 +151,8 @@ def my_verification_document(
     )
     if document is None:
         raise HTTPException(404, "No verification document on file")
-    return FileResponse(
-        resolve_stored_path(document.stored_path), media_type=_document_mime(document)
+    return await build_stored_file_response(
+        document.stored_path, media_type=_document_mime(document)
     )
 
 
@@ -267,11 +275,11 @@ def admin_organization_detail(
 
 
 @router.get("/{organization_id}/verification-document")
-def verification_document(
+async def verification_document(
     organization_id: str,
     user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     """Verification document: owning organization or admin ONLY (§9)."""
     organization = db.get(Organization, organization_id)
     if organization is None:
@@ -286,8 +294,8 @@ def verification_document(
     )
     if document is None:
         raise HTTPException(404, "No verification document on file")
-    return FileResponse(
-        resolve_stored_path(document.stored_path), media_type=_document_mime(document)
+    return await build_stored_file_response(
+        document.stored_path, media_type=_document_mime(document)
     )
 
 

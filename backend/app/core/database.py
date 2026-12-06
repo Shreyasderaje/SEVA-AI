@@ -5,7 +5,7 @@ from collections.abc import Generator
 from sqlalchemy import MetaData, create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import get_settings, normalize_database_url
 
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
@@ -20,12 +20,26 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
-def _build_engine():
-    settings = get_settings()
-    kwargs: dict = {}
-    if settings.database_url.startswith("sqlite"):
-        kwargs["connect_args"] = {"check_same_thread": False}
-    return create_engine(settings.database_url, **kwargs)
+def engine_kwargs_for_url(database_url: str) -> dict:
+    """Return dialect-appropriate SQLAlchemy engine options."""
+    if database_url.startswith("sqlite"):
+        return {"connect_args": {"check_same_thread": False}}
+    # Conservative pool settings for a single Render Free web worker talking to PostgreSQL.
+    return {
+        "pool_pre_ping": True,
+        "pool_recycle": 300,
+        "pool_size": 5,
+        "max_overflow": 5,
+    }
+
+
+def _build_engine(database_url: str | None = None):
+    url = (
+        normalize_database_url(database_url)
+        if database_url is not None
+        else get_settings().database_url_effective
+    )
+    return create_engine(url, **engine_kwargs_for_url(url))
 
 
 engine = _build_engine()

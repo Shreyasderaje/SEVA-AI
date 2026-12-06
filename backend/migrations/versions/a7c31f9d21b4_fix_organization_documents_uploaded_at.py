@@ -27,17 +27,23 @@ def upgrade() -> None:
             existing_nullable=False,
             server_default=sa.text("CURRENT_TIMESTAMP"),
         )
-    op.execute(
-        "UPDATE organization_documents SET uploaded_at = CURRENT_TIMESTAMP "
-        "WHERE uploaded_at = 'CURRENT_TIMESTAMP'"
-    )
+    if op.get_bind().dialect.name == "sqlite":
+        op.execute(
+            "UPDATE organization_documents SET uploaded_at = CURRENT_TIMESTAMP "
+            "WHERE uploaded_at = 'CURRENT_TIMESTAMP'"
+        )
 
 
 def downgrade() -> None:
+    default_expr = (
+        sa.text("'CURRENT_TIMESTAMP'")
+        if op.get_bind().dialect.name == "sqlite"
+        else sa.text("CURRENT_TIMESTAMP")
+    )
     with op.batch_alter_table("organization_documents") as batch:
         batch.alter_column(
             "uploaded_at",
             existing_type=sa.DateTime(),
             existing_nullable=False,
-            server_default=sa.text("'CURRENT_TIMESTAMP'"),
+            server_default=default_expr,
         )

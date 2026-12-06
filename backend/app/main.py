@@ -37,9 +37,19 @@ def log_startup_diagnostics() -> None:
     logger.info(
         "SEVA-AI API starting | env=%s | database=%s",
         settings.seva_env,
-        settings.database_url.split(":", 1)[0],
+        settings.database_url_effective.split(":", 1)[0],
     )
-    logger.info("Storage directory: %s", settings.storage_path)
+    # Fail fast outside development when secrets, storage, or CORS config are unsafe.
+    settings.jwt_secret_effective
+    settings.validate_storage_settings()
+    _ = settings.cors_origin_list
+    if settings.storage_backend_effective == "local":
+        logger.info("Storage backend: local | directory=%s", settings.storage_path)
+    else:
+        logger.info(
+            "Storage backend: supabase | bucket=%s",
+            settings.supabase_storage_bucket_effective,
+        )
     weights = settings.classifier_weights_file
     logger.info(
         "Classifier weights resolved to %s | file present: %s",
@@ -51,8 +61,6 @@ def log_startup_diagnostics() -> None:
             "JWT_SECRET is unset — using the insecure development fallback. "
             "Never run outside development this way."
         )
-    # Fail fast outside development when no real secret is configured.
-    settings.jwt_secret_effective
 
 
 @asynccontextmanager
@@ -78,8 +86,15 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+        expose_headers=[
+            "Content-Disposition",
+            "Content-Type",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+            "Retry-After",
+        ],
     )
 
     app.include_router(health.router)

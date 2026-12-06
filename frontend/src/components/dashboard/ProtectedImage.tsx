@@ -1,7 +1,7 @@
 import { ImageOff } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { getStoredToken } from "@/lib/api";
+import { getApiOrigin, getStoredToken, resolveApiUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 export interface ProtectedImageProps {
@@ -12,15 +12,16 @@ export interface ProtectedImageProps {
   fallback?: ReactNode;
 }
 
-function isProtectedApiImage(src: string): boolean {
+export function isProtectedApiImage(src: string): boolean {
+  if (!src || src.startsWith("blob:") || src.startsWith("data:")) return false;
   if (src.startsWith("/api/")) return true;
   if (typeof window !== "undefined") {
     try {
       const parsed = new URL(src, window.location.origin);
-      return (
-        parsed.origin === window.location.origin &&
-        parsed.pathname.startsWith("/api/")
-      );
+      if (!parsed.pathname.startsWith("/api/")) return false;
+      if (parsed.origin === window.location.origin) return true;
+      const apiOrigin = getApiOrigin();
+      return apiOrigin !== null && parsed.origin === apiOrigin;
     } catch {
       return false;
     }
@@ -68,7 +69,7 @@ export async function openAuthorizedUrl(url: string): Promise<boolean> {
   }
 
   try {
-    const response = await fetch(url, {
+    const response = await fetch(resolveApiUrl(url), {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!response.ok) {
@@ -140,7 +141,7 @@ export function ProtectedImage({
     setBlobUrl(null);
     setStatus("loading");
 
-    fetch(src, {
+    fetch(resolveApiUrl(src), {
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
     })

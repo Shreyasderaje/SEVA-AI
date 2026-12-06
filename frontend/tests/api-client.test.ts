@@ -8,7 +8,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiFetch, setStoredToken } from "@/lib/api";
+import { ApiError, apiFetch, getApiBaseUrl, resolveApiUrl, setStoredToken } from "@/lib/api";
 
 const fetchMock = vi.fn();
 
@@ -52,6 +52,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
@@ -197,5 +198,49 @@ describe("apiFetch — responses and errors", () => {
       status: 0,
       message: "Cannot reach the server. Check your connection and try again.",
     });
+  });
+});
+
+describe("API base URL resolution", () => {
+  it("retains relative API paths when VITE_API_BASE_URL is unset", () => {
+    vi.stubEnv("VITE_API_BASE_URL", "");
+    expect(getApiBaseUrl()).toBe("");
+    expect(resolveApiUrl("/api/auth/login?next=%2Fdashboard")).toBe(
+      "/api/auth/login?next=%2Fdashboard",
+    );
+  });
+
+  it("strips trailing slashes from VITE_API_BASE_URL and preserves paths/queries", () => {
+    vi.stubEnv("VITE_API_BASE_URL", "https://seva-api.onrender.com///");
+    expect(getApiBaseUrl()).toBe("https://seva-api.onrender.com");
+    expect(resolveApiUrl("/api/donations?page=2&status=pending")).toBe(
+      "https://seva-api.onrender.com/api/donations?page=2&status=pending",
+    );
+  });
+
+  it("preserves absolute HTTP/HTTPS, blob:, and data: URLs untouched", () => {
+    vi.stubEnv("VITE_API_BASE_URL", "https://seva-api.onrender.com");
+    expect(resolveApiUrl("https://other.example.com/file.png")).toBe(
+      "https://other.example.com/file.png",
+    );
+    expect(resolveApiUrl("http://localhost:8000/api/health")).toBe(
+      "http://localhost:8000/api/health",
+    );
+    expect(resolveApiUrl("blob:http://localhost/abc")).toBe("blob:http://localhost/abc");
+    expect(resolveApiUrl("data:image/png;base64,AAAA")).toBe("data:image/png;base64,AAAA");
+  });
+
+  it("sends multipart FormData and Bearer JSON requests to resolved Render URL", async () => {
+    vi.stubEnv("VITE_API_BASE_URL", "https://seva-api.onrender.com/");
+    setStoredToken("prod-jwt");
+
+    const form = new FormData();
+    form.append("title", "Rice bags");
+    await apiFetch("/api/donations", { method: "POST", body: form, json: false });
+
+    expect(fetchMock.mock.calls[0][0]).toBe("https://seva-api.onrender.com/api/donations");
+    expect(initOf(0).body).toBe(form);
+    expect(headersOf(0)["content-type"]).toBeUndefined();
+    expect(headersOf(0)["authorization"]).toBe("Bearer prod-jwt");
   });
 });

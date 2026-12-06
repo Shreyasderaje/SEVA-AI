@@ -216,7 +216,7 @@ def upgrade() -> None:
     sa.Column('organization_id', sa.String(length=36), nullable=False),
     sa.Column('document_type', sa.String(length=40), nullable=False),
     sa.Column('stored_path', sa.String(length=255), nullable=False),
-    sa.Column('uploaded_at', sa.DateTime(), server_default='CURRENT_TIMESTAMP', nullable=False),
+    sa.Column('uploaded_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
     sa.Column('is_demo_data', sa.Boolean(), nullable=False),
     sa.ForeignKeyConstraint(['organization_id'], ['organizations.id'], name=op.f('fk_organization_documents_organization_id_organizations')),
     sa.PrimaryKeyConstraint('id', name=op.f('pk_organization_documents'))

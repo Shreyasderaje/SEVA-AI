@@ -1,8 +1,34 @@
-/** Minimal typed API client. Tokens live in localStorage; all requests go
- * through the Vite dev proxy (`/api` → FastAPI). Errors are normalised into
- * `ApiError` with a safe, user-presentable message. */
+/** Minimal typed API client. Tokens live in localStorage; in development,
+ * relative `/api` requests go through the Vite dev proxy, while in production
+ * `VITE_API_BASE_URL` targets the Render FastAPI origin directly. Errors are
+ * normalised into `ApiError` with a safe, user-presentable message. */
 
 export const TOKEN_STORAGE_KEY = "seva_token";
+
+export function getApiBaseUrl(): string {
+  const raw = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "";
+  return raw.trim().replace(/\/+$/, "");
+}
+
+export function getApiOrigin(): string | null {
+  const base = getApiBaseUrl();
+  if (!base) return null;
+  try {
+    return new URL(base).origin;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveApiUrl(path: string): string {
+  if (!path) return path;
+  if (/^(https?:|blob:|data:)/i.test(path)) {
+    return path;
+  }
+  const base = getApiBaseUrl();
+  if (!base) return path;
+  return `${base}${path.startsWith("/") ? path : `/${path}`}`;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -84,7 +110,7 @@ export async function apiFetch<T>(
 
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(resolveApiUrl(path), {
       method,
       headers,
       body:

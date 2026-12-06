@@ -2,12 +2,9 @@
 (§9 — NO payment gateway; a submitted reference is never proof of payment)."""
 
 import re
-import uuid
 from datetime import datetime
-from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -32,14 +29,16 @@ from app.schemas.common import Page
 from app.services import notifications
 from app.services.audit import log_audit
 from app.services.organization_access import get_own_organization
-from app.services.storage import resolve_stored_path, storage_root
+from app.services.storage import (
+    build_stored_file_response,
+    delete_stored_objects,
+    save_payment_asset,
+)
 
 router = APIRouter(prefix="/api/payments", tags=["payments"])
 
 UPI_ID_PATTERN = re.compile(r"^[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z]{2,32}$")
 TRANSACTION_REFERENCE_PATTERN = re.compile(r"^[a-zA-Z0-9]{6,40}$")
-
-_MIME_EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "application/pdf": ".pdf"}
 
 
 def _serialize_payment(payment: PaymentRecord) -> dict:
@@ -60,28 +59,6 @@ def _serialize_payment(payment: PaymentRecord) -> dict:
     }
 
 
-def _store_upload(data: bytes, subdir: str, mime: str) -> str:
-    relative = Path(subdir) / f"{uuid.uuid4().hex}{_MIME_EXTENSIONS[mime]}"
-    destination = storage_root() / relative
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(data)
-    return relative.as_posix()
-
-
-async def _read_validated_image(upload: UploadFile, *, max_bytes: int, label: str) -> tuple[bytes, str]:
-    from app.services.storage import detect_document_mime
-
-    data = await upload.read()
-    if len(data) == 0:
-        raise HTTPException(422, f"The uploaded {label} is empty")
-    if len(data) > max_bytes:
-        raise HTTPException(422, f"{label} must be {max_bytes // (1024 * 1024)} MB or smaller")
-    mime = detect_document_mime(data)
-    if mime is None:
-        raise HTTPException(422, f"{label} must be a JPEG, PNG, or PDF file")
-    return data, mime
-
-
 # --------------------------------------------------- org UPI setup (M4 §9)
 
 
@@ -100,34 +77,48 @@ async def submit_upi_setup(
     if not UPI_ID_PATTERN.match(upi_id):
         raise HTTPException(422, "Enter a valid UPI ID (name@bank).")
 
-    organization.upi_id = upi_id
+    uploaded_qr_key: str | None = None
     if qr_image is not None and (qr_image.filename or "").strip():
-        data, mime = await _read_validated_image(qr_image, max_bytes=10 * 1024 * 1024, label="QR image")
-        if mime not in ("image/jpeg", "image/png"):
-            raise HTTPException(422, "QR image must be a JPEG or PNG image")
-        organization.upi_qr_path = _store_upload(data, f"upi/{organization.id}", mime)
-    organization.upi_status = "pending_approval"
-
-    admins = db.scalars(select(User).where(User.role == ROLE_ADMIN)).all()
-    for admin in admins:
-        notifications.notify(
-            db,
-            user_id=admin.id,
-            type="upi_setup_submitted",
-            title=f"UPI setup submitted: {organization.name}",
-            body="Review and approve the organization's payment details.",
-            link="/admin/payments",
+        stored_qr = await save_payment_asset(
+            qr_image,
+            subdir=f"upi/{organization.id}",
+            max_bytes=10 * 1024 * 1024,
+            label="QR image",
+            allowed_mimes=("image/jpeg", "image/png"),
         )
-    log_audit(
-        db,
-        actor_user_id=user.id,
-        action="organization.upi_setup",
-        target_type="organization",
-        target_id=organization.id,
-        note=f"UPI details submitted ({organization.upi_status})",
-        ip=request.client.host if request.client else None,
-    )
-    db.commit()
+        uploaded_qr_key = stored_qr.stored_path
+
+    try:
+        organization.upi_id = upi_id
+        if uploaded_qr_key is not None:
+            organization.upi_qr_path = uploaded_qr_key
+        organization.upi_status = "pending_approval"
+
+        admins = db.scalars(select(User).where(User.role == ROLE_ADMIN)).all()
+        for admin in admins:
+            notifications.notify(
+                db,
+                user_id=admin.id,
+                type="upi_setup_submitted",
+                title=f"UPI setup submitted: {organization.name}",
+                body="Review and approve the organization's payment details.",
+                link="/admin/payments",
+            )
+        log_audit(
+            db,
+            actor_user_id=user.id,
+            action="organization.upi_setup",
+            target_type="organization",
+            target_id=organization.id,
+            note=f"UPI details submitted ({organization.upi_status})",
+            ip=request.client.host if request.client else None,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        if uploaded_qr_key is not None:
+            await delete_stored_objects([uploaded_qr_key])
+        raise
     return {
         "upi_id": organization.upi_id,
         "upi_status": organization.upi_status,
@@ -152,11 +143,11 @@ def my_upi_setup(
 
 
 @router.get("/upi/organizations/{organization_id}/qr")
-def organization_qr(
+async def organization_qr(
     organization_id: str,
     user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     """QR image: visible to donors ONLY for verified + admin-approved orgs."""
     organization = db.get(Organization, organization_id)
     if organization is None:
@@ -171,7 +162,9 @@ def organization_qr(
         raise HTTPException(404, "Payment details are not available")
     if not organization.upi_qr_path:
         raise HTTPException(404, "No QR image on file")
-    return FileResponse(resolve_stored_path(organization.upi_qr_path))
+    return await build_stored_file_response(
+        organization.upi_qr_path, not_found_detail="No QR image on file"
+    )
 
 
 # -------------------------------------------------- donor payment submission
@@ -200,8 +193,14 @@ async def submit_payment(
 
     receipt_path = None
     if receipt is not None and (receipt.filename or "").strip():
-        data, mime = await _read_validated_image(receipt, max_bytes=5 * 1024 * 1024, label="Receipt")
-        receipt_path = _store_upload(data, f"payment_receipts/{user.id}", mime)
+        stored_receipt = await save_payment_asset(
+            receipt,
+            subdir=f"payment_receipts/{user.id}",
+            max_bytes=5 * 1024 * 1024,
+            label="Receipt",
+            allowed_mimes=("image/jpeg", "image/png", "application/pdf"),
+        )
+        receipt_path = stored_receipt.stored_path
 
     payment = PaymentRecord(
         donor_id=user.id,
@@ -212,28 +211,34 @@ async def submit_payment(
         receipt_path=receipt_path,
         status=PAYMENT_SUBMITTED,
     )
-    db.add(payment)
-    db.flush()
-    log_audit(
-        db,
-        actor_user_id=user.id,
-        action="payment.submitted",
-        target_type="payment",
-        target_id=payment.id,
-        note=f"Reference {reference} for {organization.name} (pending verification)",
-        ip=request.client.host if request.client else None,
-    )
-    admins = db.scalars(select(User).where(User.role == ROLE_ADMIN)).all()
-    for admin in admins:
-        notifications.notify(
+    try:
+        db.add(payment)
+        db.flush()
+        log_audit(
             db,
-            user_id=admin.id,
-            type="payment_submitted",
-            title="Payment reference submitted",
-            body=f"Reference {reference} for {organization.name} — verify manually.",
-            link="/admin/payments",
+            actor_user_id=user.id,
+            action="payment.submitted",
+            target_type="payment",
+            target_id=payment.id,
+            note=f"Reference {reference} for {organization.name} (pending verification)",
+            ip=request.client.host if request.client else None,
         )
-    db.commit()
+        admins = db.scalars(select(User).where(User.role == ROLE_ADMIN)).all()
+        for admin in admins:
+            notifications.notify(
+                db,
+                user_id=admin.id,
+                type="payment_submitted",
+                title="Payment reference submitted",
+                body=f"Reference {reference} for {organization.name} — verify manually.",
+                link="/admin/payments",
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        if receipt_path is not None:
+            await delete_stored_objects([receipt_path])
+        raise
     db.refresh(payment)
     return _serialize_payment(payment)
 
@@ -252,17 +257,19 @@ def my_payments(
 
 
 @router.get("/{payment_id}/receipt")
-def payment_receipt(
+async def payment_receipt(
     payment_id: str,
     user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     payment = db.get(PaymentRecord, payment_id)
     if payment is None or payment.receipt_path is None:
         raise HTTPException(404, "Receipt not found")
     if user.role != ROLE_ADMIN and payment.donor_id != user.id:
         raise HTTPException(404, "Receipt not found")
-    return FileResponse(resolve_stored_path(payment.receipt_path))
+    return await build_stored_file_response(
+        payment.receipt_path, not_found_detail="Receipt not found"
+    )
 
 
 # ------------------------------------------------------------- admin review

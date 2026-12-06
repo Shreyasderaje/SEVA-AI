@@ -16,19 +16,38 @@ depends_on = None
 
 
 def upgrade() -> None:
+    dialect = op.get_bind().dialect.name
     with op.batch_alter_table("donation_status_history") as batch:
         batch.add_column(sa.Column("seq", sa.Integer(), nullable=False, server_default="0"))
-    op.execute(
-        "UPDATE donation_status_history SET seq = (SELECT COUNT(*) FROM "
-        "donation_status_history h2 WHERE h2.donation_id = donation_status_history.donation_id "
-        "AND h2.rowid <= donation_status_history.rowid)"
-    )
+    if dialect == "sqlite":
+        op.execute(
+            "UPDATE donation_status_history SET seq = (SELECT COUNT(*) FROM "
+            "donation_status_history h2 WHERE h2.donation_id = donation_status_history.donation_id "
+            "AND h2.rowid <= donation_status_history.rowid)"
+        )
+    else:
+        op.execute(
+            "WITH ranked AS ("
+            "SELECT id, ROW_NUMBER() OVER (PARTITION BY donation_id ORDER BY created_at, id) AS rn "
+            "FROM donation_status_history"
+            ") UPDATE donation_status_history SET seq = ranked.rn "
+            "FROM ranked WHERE donation_status_history.id = ranked.id"
+        )
     with op.batch_alter_table("notifications") as batch:
         batch.add_column(sa.Column("seq", sa.Integer(), nullable=False, server_default="0"))
-    op.execute(
-        "UPDATE notifications SET seq = (SELECT COUNT(*) FROM notifications n2 "
-        "WHERE n2.user_id = notifications.user_id AND n2.rowid <= notifications.rowid)"
-    )
+    if dialect == "sqlite":
+        op.execute(
+            "UPDATE notifications SET seq = (SELECT COUNT(*) FROM notifications n2 "
+            "WHERE n2.user_id = notifications.user_id AND n2.rowid <= notifications.rowid)"
+        )
+    else:
+        op.execute(
+            "WITH ranked AS ("
+            "SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY created_at, id) AS rn "
+            "FROM notifications"
+            ") UPDATE notifications SET seq = ranked.rn "
+            "FROM ranked WHERE notifications.id = ranked.id"
+        )
 
 
 def downgrade() -> None:

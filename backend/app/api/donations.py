@@ -43,7 +43,7 @@ from app.schemas.donation import (
 )
 from app.services.audit import log_audit
 from app.services.donations import next_reference, record_status_transition
-from app.services.storage import save_donation_image
+from app.services.storage import delete_stored_objects, save_donation_image
 
 router = APIRouter(prefix="/api/donations", tags=["donations"])
 
@@ -214,9 +214,11 @@ async def create_donation(
     db.flush()  # assigns donation.id for the storage layout
 
     # The FIRST image is the primary classification image (addendum §4).
+    uploaded_keys: list[str] = []
     try:
         for position, upload in enumerate(images, start=1):
             stored = await save_donation_image(upload, donation.id)
+            uploaded_keys.append(stored.stored_path)
             db.add(
                 DonationImage(
                     donation_id=donation.id,
@@ -227,35 +229,36 @@ async def create_donation(
                     position=position,
                 )
             )
-    except HTTPException:
-        db.rollback()  # no orphan files or partial rows on a failed upload
-        raise
 
-    # Creation row of the append-only history (None -> pending).
-    next_seq = db.scalar(
-        select(func.coalesce(func.max(DonationStatusHistory.seq), 0)).where(
-            DonationStatusHistory.donation_id == donation.id
+        # Creation row of the append-only history (None -> pending).
+        next_seq = db.scalar(
+            select(func.coalesce(func.max(DonationStatusHistory.seq), 0)).where(
+                DonationStatusHistory.donation_id == donation.id
+            )
+        ) or 0
+        db.add(
+            DonationStatusHistory(
+                donation_id=donation.id,
+                actor_user_id=user.id,
+                from_status=None,
+                to_status=DONATION_PENDING,
+                seq=next_seq + 1,
+            )
         )
-    ) or 0
-    db.add(
-        DonationStatusHistory(
-            donation_id=donation.id,
+        log_audit(
+            db,
             actor_user_id=user.id,
-            from_status=None,
-            to_status=DONATION_PENDING,
-            seq=next_seq + 1,
+            action="donation.create",
+            target_type="donation",
+            target_id=donation.id,
+            note=f"Donation {donation.reference} created",
+            ip=request.client.host if request.client else None,
         )
-    )
-    log_audit(
-        db,
-        actor_user_id=user.id,
-        action="donation.create",
-        target_type="donation",
-        target_id=donation.id,
-        note=f"Donation {donation.reference} created",
-        ip=request.client.host if request.client else None,
-    )
-    db.commit()
+        db.commit()
+    except Exception:
+        db.rollback()
+        await delete_stored_objects(uploaded_keys)
+        raise
     db.refresh(donation)
     # slowapi requires rate-limited endpoints to return a Starlette Response.
     detail = _serialize_detail(db, donation)
