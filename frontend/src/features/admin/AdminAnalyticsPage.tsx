@@ -40,6 +40,7 @@ import {
   DashboardMotionRoot,
   ErrorBanner,
 } from "@/components/dashboard/DashboardPrimitives";
+import { RecentNotificationsCard } from "@/components/dashboard/RecentNotificationsCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -200,6 +201,14 @@ export function AdminAnalyticsPage() {
         </m.div>
 
         {error && <ErrorBanner message={error} onRetry={load} retrying={loading} />}
+
+        <RecentNotificationsCard
+          requireProvider
+          title="Admin activity notifications"
+          description="New donations, organization applications, UPI setups, and payment verification alerts"
+          emptyMessage="No recent admin notifications. New submissions and review alerts appear here."
+          limit={3}
+        />
 
         {loading && (
           <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4">

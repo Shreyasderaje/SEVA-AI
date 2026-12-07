@@ -2,7 +2,6 @@
 
 import {
   ArrowRight,
-  Bell,
   HandHeart,
   PackageCheck,
   PackageOpen,
@@ -23,6 +22,7 @@ import {
   StatusBadge,
 } from "@/components/dashboard/DashboardPrimitives";
 import { ProtectedImage } from "@/components/dashboard/ProtectedImage";
+import { RecentNotificationsCard } from "@/components/dashboard/RecentNotificationsCard";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/form-controls";
 import { useAuth } from "@/features/auth/auth-context";
+import { useOptionalNotifications } from "@/features/notifications/notification-context";
 import { donationSummary, listMyDonations } from "@/lib/donation-api";
 import { listNotifications } from "@/lib/workflow-api";
 import type { DonationSummary, DonationSummaryCounts } from "@/types/donations";
@@ -42,9 +43,10 @@ const m = { div };
 
 export function DonorDashboardPage() {
   const { user } = useAuth();
+  const sharedNotifications = useOptionalNotifications();
   const [counts, setCounts] = useState<DonationSummaryCounts | null>(null);
   const [recent, setRecent] = useState<DonationSummary[] | null>(null);
-  const [notifications, setNotifications] =
+  const [fallbackNotifications, setFallbackNotifications] =
     useState<NotificationsPageData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -62,13 +64,15 @@ export function DonorDashboardPage() {
       )
       .finally(() => setRetrying(false));
 
-    Promise.resolve(listNotifications(1))
-      .then((data) => {
-        if (data && Array.isArray(data.items)) {
-          setNotifications(data);
-        }
-      })
-      .catch(() => undefined);
+    if (!sharedNotifications) {
+      Promise.resolve(listNotifications(1))
+        .then((data) => {
+          if (data && Array.isArray(data.items)) {
+            setFallbackNotifications(data);
+          }
+        })
+        .catch(() => undefined);
+    }
   };
 
   useEffect(load, []);
@@ -259,63 +263,16 @@ export function DonorDashboardPage() {
             </CardContent>
           </Card>
 
-          {/* Recent Notifications Preview (from existing /api/notifications) */}
-          <Card className="min-w-0 overflow-hidden border-[#0B4035]/12 bg-white shadow-sm lg:col-span-4">
-            <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 border-b border-[#0B4035]/10 pb-4">
-              <div className="min-w-0 flex-1">
-                <CardTitle className="flex items-center gap-2 text-base font-semibold text-[#071E1A]">
-                  <Bell className="h-4 w-4 text-[#16A085]" aria-hidden="true" />
-                  Notifications
-                </CardTitle>
-                <CardDescription>
-                  {notifications
-                    ? `${notifications.unread} unread updates`
-                    : "Offer & pickup updates"}
-                </CardDescription>
-              </div>
-              <Button
-                asChild
-                variant="ghost"
-                size="sm"
-                className="text-[#0B4035] hover:bg-[#0B4035]/8"
-              >
-                <Link to="/notifications">Open</Link>
-              </Button>
-            </CardHeader>
-            <CardContent className="pt-4">
-              {!notifications || notifications.items.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[#0B4035]/15 bg-[#F5F0E5]/45 p-5 text-center text-xs leading-relaxed text-[#0B4035]/75">
-                  No recent workflow notifications. Updates on offers, pickups,
-                  and payments appear here.
-                </div>
-              ) : (
-                <ul className="flex flex-col gap-2.5">
-                  {notifications.items.slice(0, 3).map((item) => (
-                    <li
-                      key={item.id}
-                      className={`rounded-xl border p-3 text-xs ${
-                        item.read
-                          ? "border-[#0B4035]/10 bg-[#F5F0E5]/30"
-                          : "border-[#16A085]/35 bg-[#16A085]/8"
-                      }`}
-                    >
-                      <p className="font-semibold text-[#071E1A]">
-                        {item.title}
-                      </p>
-                      {item.body && (
-                        <p className="mt-0.5 line-clamp-2 text-[#0B4035]/75">
-                          {item.body}
-                        </p>
-                      )}
-                      <p className="mt-1 text-[10px] text-[#0B4035]/60">
-                        {new Date(item.created_at).toLocaleDateString()}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
+          {/* Recent Notifications Preview (shared NotificationProvider + safe navigation) */}
+          <RecentNotificationsCard
+            title="Notifications"
+            description="Offer & pickup updates"
+            emptyMessage="No recent workflow notifications. Updates on offers, pickups, and payments appear here."
+            limit={3}
+            className="lg:col-span-4"
+            fallbackItems={fallbackNotifications?.items ?? null}
+            fallbackUnread={fallbackNotifications?.unread ?? 0}
+          />
         </div>
       </div>
     </DashboardMotionRoot>

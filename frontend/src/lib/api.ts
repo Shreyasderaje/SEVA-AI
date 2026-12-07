@@ -84,6 +84,11 @@ export type ApiFetchOptions =
       json: false;
     };
 
+import {
+  emitMutationRefresh,
+  shouldEmitMutationRefresh,
+} from "@/lib/notification-events";
+
 function isFormData(value: unknown): value is FormData {
   return typeof FormData !== "undefined" && value instanceof FormData;
 }
@@ -135,6 +140,15 @@ export async function apiFetch<T>(
     throw new ApiError(response.status, message);
   }
 
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  if (response.status === 204) {
+    if (shouldEmitMutationRefresh(method, path)) {
+      emitMutationRefresh(path);
+    }
+    return undefined as T;
+  }
+  const result = (await response.json()) as T;
+  if (shouldEmitMutationRefresh(method, path)) {
+    emitMutationRefresh(path);
+  }
+  return result;
 }

@@ -51,7 +51,7 @@ def initiate(
     db: Session = Depends(get_db),
 ) -> dict:
     donation = db.get(Donation, donation_id)
-    if donation is None or donation.donor_id != user.id:
+    if donation is None or (user.role != ROLE_ADMIN and donation.donor_id != user.id):
         raise HTTPException(404, "Donation not found")
     from app.services.offers import initiate_offer
 

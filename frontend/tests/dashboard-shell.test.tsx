@@ -119,9 +119,13 @@ describe("DashboardShell", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("link", { name: "Notifications (3 unread)" }),
-      ).toHaveAttribute("href", "/notifications");
+        screen.getByRole("button", { name: "Notifications (3 unread)" }),
+      ).toBeInTheDocument();
     });
+    expect(within(sidebar).getByRole("link", { name: /Notifications/ })).toHaveAttribute(
+      "href",
+      "/notifications",
+    );
   });
 
   it("highlights Create Donation on /donations/new without activating My Donations", async () => {

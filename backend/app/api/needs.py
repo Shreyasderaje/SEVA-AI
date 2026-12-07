@@ -30,7 +30,9 @@ from app.schemas.need import (
     NeedStatusRequest,
     NeedUpdateRequest,
 )
+from app.services import notifications
 from app.services.audit import log_audit
+from app.services.matching import notify_eligible_donors_for_need
 from app.services.organization_access import get_own_organization
 
 router = APIRouter(prefix="/api/needs", tags=["needs"])
@@ -107,6 +109,7 @@ def create_need(
         notes=(payload.notes or "").strip() or None,
     )
     db.add(need)
+    db.flush()
     log_audit(
         db,
         actor_user_id=user.id,
@@ -114,6 +117,28 @@ def create_need(
         target_type="need",
         target_id=need.id,
         note=f"Need '{need.title}' created by {organization.name}",
+    )
+    notify_eligible_donors_for_need(db, organization, need)
+    notifications.notify(
+        db,
+        user_id=organization.owner_user_id,
+        type="need_published",
+        title="Need published",
+        body=(
+            f"Your need '{need.title}' ({need.quantity_required:.4g} {need.unit}, "
+            f"{need.urgency} urgency) is now active."
+        ),
+        link="/organization",
+    )
+    notifications.notify_admins(
+        db,
+        type="need_published",
+        title="New organization need published",
+        body=(
+            f"{organization.name} published an active need: '{need.title}' "
+            f"({need.quantity_required:.4g} {need.unit}, {need.urgency} urgency)."
+        ),
+        link=f"/admin/organizations/{organization.id}",
     )
     db.commit()
     db.refresh(need)
@@ -263,6 +288,7 @@ def change_need_status(
         raise HTTPException(
             409, f"Cannot change need status from {need.status} to {requested}"
         )
+    previous_status = need.status
     need.status = requested
     log_audit(
         db,
@@ -272,6 +298,24 @@ def change_need_status(
         target_id=need.id,
         note=f"Need '{need.title}' -> {requested}",
     )
+    if previous_status == NEED_PAUSED and requested == NEED_ACTIVE:
+        organization = get_own_organization(db, user)
+        notify_eligible_donors_for_need(db, organization, need)
+        notifications.notify(
+            db,
+            user_id=organization.owner_user_id,
+            type="need_reactivated",
+            title="Need reactivated",
+            body=f"Your need '{need.title}' is active again and eligible for matching.",
+            link="/organization",
+        )
+        notifications.notify_admins(
+            db,
+            type="need_reactivated",
+            title="Organization need reactivated",
+            body=f"{organization.name} reactivated the need '{need.title}'.",
+            link=f"/admin/organizations/{organization.id}",
+        )
     db.commit()
     db.refresh(need)
     return _serialize(db, need)

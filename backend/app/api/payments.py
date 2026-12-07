@@ -94,16 +94,13 @@ async def submit_upi_setup(
             organization.upi_qr_path = uploaded_qr_key
         organization.upi_status = "pending_approval"
 
-        admins = db.scalars(select(User).where(User.role == ROLE_ADMIN)).all()
-        for admin in admins:
-            notifications.notify(
-                db,
-                user_id=admin.id,
-                type="upi_setup_submitted",
-                title=f"UPI setup submitted: {organization.name}",
-                body="Review and approve the organization's payment details.",
-                link="/admin/payments",
-            )
+        notifications.notify_admins(
+            db,
+            type="upi_setup_submitted",
+            title=f"UPI setup submitted: {organization.name}",
+            body="Review and approve the organization's payment details.",
+            link="/admin/payments",
+        )
         log_audit(
             db,
             actor_user_id=user.id,
@@ -223,16 +220,13 @@ async def submit_payment(
             note=f"Reference {reference} for {organization.name} (pending verification)",
             ip=request.client.host if request.client else None,
         )
-        admins = db.scalars(select(User).where(User.role == ROLE_ADMIN)).all()
-        for admin in admins:
-            notifications.notify(
-                db,
-                user_id=admin.id,
-                type="payment_submitted",
-                title="Payment reference submitted",
-                body=f"Reference {reference} for {organization.name} — verify manually.",
-                link="/admin/payments",
-            )
+        notifications.notify_admins(
+            db,
+            type="payment_submitted",
+            title="Payment reference submitted",
+            body=f"Reference {reference} for {organization.name} — verify manually.",
+            link="/admin/payments",
+        )
         db.commit()
     except Exception:
         db.rollback()
@@ -381,13 +375,39 @@ def _decide_payment(
         + (f" | reason: {reason.strip()}" if reason and reason.strip() else ""),
         ip=request.client.host if request.client else None,
     )
+    donor_link = f"/donations/{payment.donation_id}" if payment.donation_id else "/donations"
+    donor_body = (
+        reason.strip()
+        if decision == PAYMENT_REJECTED and reason and reason.strip()
+        else f"Your payment reference {payment.transaction_reference} has been verified."
+        if decision == PAYMENT_VERIFIED
+        else None
+    )
     notifications.notify(
         db,
         user_id=payment.donor_id,
         type=f"payment_{decision}",
         title=f"Payment {decision}: {payment.transaction_reference}",
-        body=reason.strip() if reason and reason.strip() else None,
+        body=donor_body,
+        link=donor_link,
     )
+    if decision == PAYMENT_VERIFIED:
+        organization = db.get(Organization, payment.organization_id)
+        if organization is not None and organization.owner_user_id:
+            amount_note = (
+                f" of INR {payment.amount:.2f}" if payment.amount is not None else ""
+            )
+            notifications.notify(
+                db,
+                user_id=organization.owner_user_id,
+                type="payment_received",
+                title=f"Verified payment received ({payment.transaction_reference})",
+                body=(
+                    f"A donor payment{amount_note} to {organization.name} "
+                    f"(reference {payment.transaction_reference}) has been verified."
+                ),
+                link="/organization/payments",
+            )
     db.commit()
     db.refresh(payment)
     return _serialize_payment(payment)

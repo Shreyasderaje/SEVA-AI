@@ -3,6 +3,8 @@ import {
   BarChart3,
   Bell,
   Building2,
+  Check,
+  CheckCheck,
   ClipboardList,
   CreditCard,
   HandHeart,
@@ -12,13 +14,15 @@ import {
   Menu,
   PackagePlus,
   PlusSquare,
+  RefreshCw,
   ShieldCheck,
   UserCircle,
   X,
 } from "lucide-react";
 import { div, span } from "motion/react-m";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 
 import {
   DASHBOARD_EASE,
@@ -26,9 +30,20 @@ import {
 } from "@/components/dashboard/DashboardPrimitives";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/features/auth/auth-context";
-import { listNotifications } from "@/lib/workflow-api";
+import { useOptionalNotifications } from "@/features/notifications/notification-context";
+import {
+  formatNotificationFullDateTime,
+  formatNotificationRelativeTime,
+  resolveSafeNotificationLink,
+} from "@/lib/notification-utils";
+import {
+  listNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from "@/lib/workflow-api";
 import { cn } from "@/lib/utils";
 import type { UserRole } from "@/types/auth";
+import type { AppNotification } from "@/types/workflow";
 
 const m = { div, span };
 
@@ -125,40 +140,97 @@ function isNavItemActive(item: DashboardNavItem, pathname: string): boolean {
 
 export function DashboardShell() {
   const { user, logout } = useAuth();
+  const sharedNotifications = useOptionalNotifications();
   const navigate = useNavigate();
   const location = useLocation();
-  const [unread, setUnread] = useState<number | null>(null);
+  const [fallbackUnread, setFallbackUnread] = useState<number>(0);
+  const [fallbackRecent, setFallbackRecent] = useState<AppNotification[]>([]);
+  const [fallbackLoading, setFallbackLoading] = useState<boolean>(false);
+  const [fallbackError, setFallbackError] = useState<string | null>(null);
+  const [bellOpen, setBellOpenState] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const bellButtonRef = useRef<HTMLButtonElement>(null);
+  const bellContainerRef = useRef<HTMLDivElement>(null);
 
-  // Poll unread notifications count while signed in (relocated cleanly from AppShell).
+  const sharedSetBellOpen = sharedNotifications?.setBellOpen;
+  const setBellOpen = useCallback(
+    (open: boolean) => {
+      setBellOpenState(open);
+      sharedSetBellOpen?.(open);
+    },
+    [sharedSetBellOpen],
+  );
+
+  // Fallback unread fetch ONLY when rendered standalone without NotificationProvider (e.g. unit tests).
+  const refreshFallback = useCallback(async () => {
+    if (!user || sharedNotifications) return;
+    setFallbackLoading(true);
+    setFallbackError(null);
+    try {
+      const data = await listNotifications(1);
+      if (data) {
+        if (typeof data.unread === "number") setFallbackUnread(data.unread);
+        if (Array.isArray(data.items)) setFallbackRecent(data.items.slice(0, 5));
+      }
+    } catch {
+      setFallbackError("Could not load notifications.");
+    } finally {
+      setFallbackLoading(false);
+    }
+  }, [sharedNotifications, user]);
+
   useEffect(() => {
+    if (sharedNotifications) return;
     if (!user) {
-      setUnread(null);
+      setFallbackUnread(0);
+      setFallbackRecent([]);
+      setFallbackError(null);
       return;
     }
-    let cancelled = false;
-    const refresh = () =>
-      Promise.resolve(listNotifications())
-        .then((data) => {
-          if (!cancelled && data && typeof data.unread === "number") {
-            setUnread(data.unread);
-          }
-        })
-        .catch(() => undefined);
-    refresh();
-    const timer = window.setInterval(refresh, 30000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [user, location.pathname]);
+    void refreshFallback();
+  }, [sharedNotifications, user, location.pathname, refreshFallback]);
 
-  // Close mobile drawer on route change.
+  const unread = sharedNotifications ? sharedNotifications.unreadCount : fallbackUnread;
+  const recentNotifications = sharedNotifications
+    ? sharedNotifications.recentNotifications
+    : fallbackRecent;
+  const bellLoading = sharedNotifications ? sharedNotifications.loading : fallbackLoading;
+  const bellError = sharedNotifications ? sharedNotifications.error : fallbackError;
+  const formattedBadge = unread > 99 ? "99+" : String(unread);
+
+  // Close mobile drawer and bell dropdown only on actual route navigation.
   useEffect(() => {
     setDrawerOpen(false);
+    setBellOpen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.pathname]);
+
+  // Close bell dropdown on Escape or outside click.
+  useEffect(() => {
+    if (!bellOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setBellOpen(false);
+        bellButtonRef.current?.focus();
+      }
+    };
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        bellContainerRef.current &&
+        !bellContainerRef.current.contains(event.target as Node)
+      ) {
+        setBellOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [bellOpen, setBellOpen]);
 
   // Accessible Escape key + focus move when drawer opens/closes.
   useEffect(() => {
@@ -173,6 +245,61 @@ export function DashboardShell() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [drawerOpen]);
+
+  const handleMarkOne = async (id: string) => {
+    if (sharedNotifications) {
+      await sharedNotifications.markAsRead(id);
+      return;
+    }
+    try {
+      if (typeof markNotificationRead === "function") {
+        await markNotificationRead(id);
+      }
+      setFallbackRecent((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, read: true } : item)),
+      );
+      setFallbackUnread((prev) => Math.max(0, prev - 1));
+    } catch {
+      toast.error("Could not mark notification as read.");
+    }
+  };
+
+  const handleMarkAll = async () => {
+    if (sharedNotifications) {
+      await sharedNotifications.markAllAsRead();
+      return;
+    }
+    try {
+      if (typeof markAllNotificationsRead === "function") {
+        await markAllNotificationsRead();
+      }
+      setFallbackRecent((prev) => prev.map((item) => ({ ...item, read: true })));
+      setFallbackUnread(0);
+    } catch {
+      toast.error("Could not mark notifications as read.");
+    }
+  };
+
+  const handleNotificationOpen = async (notification: AppNotification) => {
+    if (!notification.read) {
+      await handleMarkOne(notification.id);
+    }
+    if (!notification.link) return;
+
+    const resolved = resolveSafeNotificationLink(notification.link, user?.role);
+    if (resolved.path) {
+      setBellOpen(false);
+      navigate(resolved.path);
+      return;
+    }
+    if (resolved.reason === "forbidden") {
+      setBellOpen(false);
+      toast.info("That page is outside your current workspace.");
+      navigate(resolved.fallbackPath);
+      return;
+    }
+    toast.error("This notification link cannot be opened.");
+  };
 
   const role: UserRole = user?.role ?? "donor";
   const navItems = ROLE_NAV_ITEMS[role];
@@ -222,9 +349,9 @@ export function DashboardShell() {
               />
               <span>{item.label}</span>
             </span>
-            {item.showUnreadBadge && unread !== null && unread > 0 && (
+            {item.showUnreadBadge && unread > 0 && (
               <span className="rounded-full bg-[#F1B84B] px-2 py-0.5 text-[11px] font-bold text-[#071E1A]">
-                {unread}
+                {formattedBadge}
               </span>
             )}
           </NavLink>
@@ -379,21 +506,160 @@ export function DashboardShell() {
                     {user.full_name}
                   </span>
                 )}
-                <Button
-                  asChild
-                  variant="ghost"
-                  aria-label={`Notifications (${unread ?? 0} unread)`}
-                  className="relative h-11 w-11 rounded-xl p-0 hover:bg-[#0B4035]/10"
-                >
-                  <Link to="/notifications">
+                <div ref={bellContainerRef} className="relative">
+                  <Button
+                    ref={bellButtonRef}
+                    type="button"
+                    variant="ghost"
+                    aria-label={`Notifications (${unread} unread)`}
+                    aria-expanded={bellOpen}
+                    aria-haspopup="dialog"
+                    onClick={() => setBellOpen(!bellOpen)}
+                    className="relative h-11 w-11 rounded-xl p-0 hover:bg-[#0B4035]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16A085]"
+                  >
                     <Bell className="h-4 w-4 text-[#071E1A]" aria-hidden="true" />
-                    {unread !== null && unread > 0 && (
-                      <span className="absolute right-1.5 top-1.5 rounded-full bg-[#F1B84B] px-1.5 text-[10px] font-bold leading-4 text-[#071E1A]">
-                        {unread}
+                    {unread > 0 && (
+                      <span
+                        data-testid="bell-unread-badge"
+                        className="absolute -right-0.5 top-1 rounded-full bg-[#F1B84B] px-1.5 text-[10px] font-bold leading-4 text-[#071E1A]"
+                      >
+                        {formattedBadge}
                       </span>
                     )}
-                  </Link>
-                </Button>
+                  </Button>
+
+                  {bellOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Recent notifications"
+                      className="absolute right-0 z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[#0B4035]/15 bg-white text-[#071E1A] shadow-xl sm:w-96"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-[#0B4035]/10 bg-[#071E1A] px-4 py-3 text-[#F5F0E5]">
+                        <div className="flex items-center gap-2">
+                          <Bell className="h-4 w-4 text-[#F1B84B]" aria-hidden="true" />
+                          <span className="text-sm font-semibold">Notifications</span>
+                          {unread > 0 && (
+                            <span className="rounded-full bg-[#F1B84B] px-2 py-0.5 text-[10px] font-bold text-[#071E1A]">
+                              {formattedBadge}
+                            </span>
+                          )}
+                        </div>
+                        {unread > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkAll()}
+                            disabled={sharedNotifications?.markingAll}
+                            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[#B9E4D5] transition-colors hover:bg-[#102D27] hover:text-[#F5F0E5] disabled:opacity-50"
+                          >
+                            <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                            Mark all as read
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="max-h-80 overflow-y-auto">
+                        {bellError ? (
+                          <div className="p-4 text-xs text-[#071E1A]">
+                            <p className="text-destructive">{bellError}</p>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                sharedNotifications
+                                  ? void sharedNotifications.refreshNotifications()
+                                  : void refreshFallback()
+                              }
+                              className="mt-2 h-8 rounded-lg border-[#0B4035]/20 text-xs"
+                            >
+                              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                              Retry
+                            </Button>
+                          </div>
+                        ) : bellLoading && recentNotifications.length === 0 ? (
+                          <div className="space-y-2 p-4 text-xs text-[#0B4035]/70">
+                            <p>Loading recent notifications…</p>
+                          </div>
+                        ) : recentNotifications.length === 0 ? (
+                          <div className="p-6 text-center text-xs text-[#0B4035]/70">
+                            All caught up. Recent updates will appear here.
+                          </div>
+                        ) : (
+                          <ul className="divide-y divide-[#0B4035]/10">
+                            {recentNotifications.slice(0, 5).map((item) => {
+                              const relative = formatNotificationRelativeTime(item.created_at);
+                              const fullDate = formatNotificationFullDateTime(item.created_at);
+                              const isMarking =
+                                sharedNotifications?.markingIds.has(item.id) ?? false;
+                              return (
+                                <li
+                                  key={item.id}
+                                  className={cn(
+                                    "flex items-start justify-between gap-2 px-4 py-3 transition-colors",
+                                    item.read
+                                      ? "bg-white hover:bg-[#F5F0E5]/45"
+                                      : "border-l-4 border-l-[#16A085] bg-[#16A085]/[0.07] hover:bg-[#16A085]/[0.12]",
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleNotificationOpen(item)}
+                                    className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16A085]"
+                                  >
+                                    <div className="flex items-center gap-1.5">
+                                      {!item.read && (
+                                        <span
+                                          className="h-2 w-2 shrink-0 rounded-full bg-[#16A085]"
+                                          aria-label="Unread"
+                                        />
+                                      )}
+                                      <p className="truncate text-xs font-semibold text-[#071E1A]">
+                                        {item.title}
+                                      </p>
+                                    </div>
+                                    {item.body && (
+                                      <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[#0B4035]/80">
+                                        {item.body}
+                                      </p>
+                                    )}
+                                    <p
+                                      title={fullDate}
+                                      className="mt-1 text-[10px] text-[#0B4035]/60"
+                                    >
+                                      {relative}
+                                    </p>
+                                  </button>
+                                  {!item.read && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleMarkOne(item.id)}
+                                      disabled={isMarking}
+                                      aria-label={`Mark ${item.title} as read`}
+                                      title="Mark as read"
+                                      className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#0B4035] hover:bg-[#0B4035]/10 disabled:opacity-50"
+                                    >
+                                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+
+                      <div className="border-t border-[#0B4035]/10 bg-[#F5F0E5]/55 px-4 py-2.5 text-center">
+                        <Link
+                          to="/notifications"
+                          onClick={() => setBellOpen(false)}
+                          className="text-xs font-semibold text-[#0B4035] hover:text-[#16A085] hover:underline"
+                        >
+                          View all notifications
+                        </Link>
+                      </div>
+                    </div>
+                  )}
+                </div>
                 {role === "donor" && (
                   <Button
                     asChild

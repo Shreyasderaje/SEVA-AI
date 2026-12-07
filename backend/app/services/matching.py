@@ -34,6 +34,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.constants import (
+    ACCOUNT_ACTIVE,
+    DONATION_PENDING,
     DONATION_STATUSES,
     NEED_ACTIVE,
     VERIFICATION_VERIFIED,
@@ -41,7 +43,9 @@ from app.core.constants import (
 from app.models.donation import Donation, DonationCompatibility
 from app.models.need import OrganizationNeed
 from app.models.organization import Organization
+from app.models.user import User
 from app.models.app_settings import Setting
+from app.services import notifications
 
 DEFAULT_WEIGHTS = {
     "compatibility": 0.30,
@@ -410,3 +414,81 @@ def compute_matches(db: Session, donation: Donation, today: date | None = None) 
             for reason, count in sorted(excluded_counts.items())
         ],
     }
+
+
+def notify_eligible_donors_for_need(
+    db: Session,
+    organization: Organization,
+    need: OrganizationNeed,
+) -> int:
+    """Notify eligible donors when a verified organization publishes or reactivates an active need.
+
+    Reuses the matching engine's category compatibility (exact + related) and
+    haversine service-radius rules (neutral when coordinates are absent),
+    deduplicating per donor and per need.
+    """
+    if organization.verification_status != VERIFICATION_VERIFIED:
+        return 0
+    remaining = float(need.quantity_required or 0) - float(need.quantity_fulfilled or 0)
+    if need.status != NEED_ACTIVE or remaining <= 0:
+        return 0
+
+    compat_rows = db.scalars(
+        select(DonationCompatibility).where(
+            DonationCompatibility.need_category_id == need.category_id
+        )
+    ).all()
+    compatible_category_ids = {row.donation_category_id for row in compat_rows}
+    compatible_category_ids.add(need.category_id)
+
+    _, service_radius_km = load_settings(db)
+    org_has_coords = valid_coordinates(organization.latitude, organization.longitude)
+
+    candidate_donations = db.scalars(
+        select(Donation)
+        .join(User, User.id == Donation.donor_id)
+        .where(
+            Donation.status == DONATION_PENDING,
+            Donation.category_id.in_(compatible_category_ids),
+            User.status == ACCOUNT_ACTIVE,
+        )
+    ).all()
+
+    eligible_donor_ids: list[str] = []
+    seen_donors: set[str] = set()
+    for donation in candidate_donations:
+        if donation.donor_id == organization.owner_user_id:
+            continue
+        if donation.donor_id in seen_donors:
+            continue
+        if org_has_coords and valid_coordinates(
+            donation.pickup_latitude, donation.pickup_longitude
+        ):
+            distance_km = haversine_km(
+                donation.pickup_latitude,
+                donation.pickup_longitude,
+                organization.latitude,
+                organization.longitude,
+            )
+            if distance_km > service_radius_km:
+                continue
+        seen_donors.add(donation.donor_id)
+        eligible_donor_ids.append(donation.donor_id)
+
+    notified = 0
+    for donor_id in eligible_donor_ids:
+        item = notifications.notify(
+            db,
+            user_id=donor_id,
+            type="need_matched",
+            title="New matching organization need",
+            body=(
+                f"{organization.name} needs '{need.title}' ({need.urgency} urgency), "
+                "which matches your pending donation."
+            ),
+            link=f"/organizations?need={need.id}",
+            dedupe_if_exists=True,
+        )
+        if item is not None:
+            notified += 1
+    return notified

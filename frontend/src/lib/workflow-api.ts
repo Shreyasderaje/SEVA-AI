@@ -6,6 +6,7 @@ import type {
   Offer,
   PaymentInfo,
   PaymentRecordView,
+  UnreadNotificationCount,
   UpiSetupStatus,
 } from "@/types/workflow";
 import type { Page } from "@/types/donations";
@@ -67,8 +68,30 @@ export function completeOffer(offerId: string, quantityReceived: number): Promis
 
 // ----------------------------------------------------------- notifications
 
-export function listNotifications(page = 1): Promise<NotificationsPageData> {
-  return apiFetch<NotificationsPageData>(`/api/notifications?page=${page}`);
+export interface ListNotificationsParams {
+  page?: number;
+  page_size?: number;
+  unread_only?: boolean;
+}
+
+export function listNotifications(
+  pageOrParams: number | ListNotificationsParams = 1,
+): Promise<NotificationsPageData> {
+  const params =
+    typeof pageOrParams === "number" ? { page: pageOrParams } : pageOrParams;
+  const query = new URLSearchParams();
+  query.set("page", String(params.page ?? 1));
+  if (params.page_size !== undefined) {
+    query.set("page_size", String(params.page_size));
+  }
+  if (params.unread_only) {
+    query.set("unread_only", "true");
+  }
+  return apiFetch<NotificationsPageData>(`/api/notifications?${query.toString()}`);
+}
+
+export function getUnreadNotificationCount(): Promise<UnreadNotificationCount> {
+  return apiFetch<UnreadNotificationCount>("/api/notifications/unread-count");
 }
 
 export function markNotificationRead(id: string): Promise<{ message: string }> {
