@@ -613,6 +613,92 @@ describe("Notification centre (NotificationsPage)", () => {
     await user.click(screen.getByRole("button", { name: /Try again|Retry/i }));
     expect(await screen.findByText("Recovered Notification")).toBeInTheDocument();
   });
+
+  it("keeps bell preview synchronized via All filter even when Unread filter is active", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+    let serverUnread = 1;
+    let serverAllItems: AppNotification[] = [
+      makeNotification("old-unread", { title: "Existing Unread", read: false }),
+      makeNotification("old-read", { title: "Existing Read", read: true }),
+    ];
+
+    apiMocks.getUnreadNotificationCount.mockImplementation(async () => ({
+      unread: serverUnread,
+    }));
+    apiMocks.listNotifications.mockImplementation(
+      async (params?: { page?: number; page_size?: number; unread_only?: boolean }) => {
+        const unreadItems = serverAllItems.filter((item) => !item.read);
+        if (params?.unread_only) {
+          return {
+            items: unreadItems,
+            total: unreadItems.length,
+            unread: serverUnread,
+            page: 1,
+            page_size: params?.page_size ?? 10,
+          };
+        }
+        return {
+          items: serverAllItems.slice(0, params?.page_size ?? 10),
+          total: serverAllItems.length,
+          unread: serverUnread,
+          page: 1,
+          page_size: params?.page_size ?? 10,
+        };
+      },
+    );
+
+    renderWithProviders(DONOR_USER, ["/notifications"]);
+
+    // Initially All tab displays both unread and read notifications.
+    expect(await screen.findByText("Existing Unread")).toBeInTheDocument();
+    expect(screen.getByText("Existing Read")).toBeInTheDocument();
+
+    // 1. Select Unread filter -> page hides Existing Read.
+    await user.click(screen.getByRole("tab", { name: /Unread/i }));
+    await waitFor(() =>
+      expect(screen.queryByText("Existing Read")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("Existing Unread")).toBeInTheDocument();
+
+    // 2. New notification arrives on the server while Unread tab stays active.
+    serverUnread = 2;
+    serverAllItems = [
+      makeNotification("fresh-unread", { title: "Fresh Arrival Alert", read: false }),
+      ...serverAllItems,
+    ];
+
+    // 3. Trigger refresh via debounced workflow mutation (and open bell preview).
+    await act(async () => {
+      emitMutationRefresh("/api/donations");
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    // 4 & 5. Confirm unread count updates AND bell preview shows the new notification using All filter.
+    const bellBtn = await screen.findByRole("button", {
+      name: "Notifications (2 unread)",
+    });
+    expect(screen.getByTestId("bell-unread-badge")).toHaveTextContent("2");
+
+    await user.click(bellBtn);
+    const dialog = await screen.findByRole("dialog", { name: "Recent notifications" });
+    expect(within(dialog).getByText("Fresh Arrival Alert")).toBeInTheDocument();
+    expect(within(dialog).getByText("Existing Unread")).toBeInTheDocument();
+    expect(within(dialog).getByText("Existing Read")).toBeInTheDocument();
+
+    // Close bell with Escape before checking tabs.
+    await user.keyboard("{Escape}");
+
+    // 6. Unread tab still shows ONLY unread items; switching back to All shows both read & unread.
+    expect(screen.getByText("Fresh Arrival Alert")).toBeInTheDocument();
+    expect(screen.getByText("Existing Unread")).toBeInTheDocument();
+    expect(screen.queryByText("Existing Read")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /^All$/i }));
+    expect(await screen.findByText("Existing Read")).toBeInTheDocument();
+    expect(screen.getByText("Fresh Arrival Alert")).toBeInTheDocument();
+  });
 });
 
 describe("Notification navigation security and role guards", () => {

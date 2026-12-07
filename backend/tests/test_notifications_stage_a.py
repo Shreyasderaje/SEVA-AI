@@ -187,6 +187,51 @@ class TestNotificationCore:
         finally:
             db.close()
 
+    def test_postgres_dialect_acquires_advisory_xact_lock_sqlite_skips(
+        self, client, isolated_env
+    ):
+        get_or_register(
+            client, "stagea.core.lock@example.com", "DonorPass123", "donor", "Lock Donor"
+        )
+        donor = _get_user_by_email("stagea.core.lock@example.com")
+
+        executed_sql: list[tuple[str, object]] = []
+
+        class _FakeDialect:
+            name = "postgresql"
+
+        class _FakeBind:
+            dialect = _FakeDialect()
+
+        class _FakeSession:
+            bind = _FakeBind()
+            new: list[object] = []
+
+            def get(self, model, key):
+                return donor if model is User and key == donor.id else None
+
+            def execute(self, stmt, params=None):
+                executed_sql.append((str(stmt), params))
+
+            def scalar(self, stmt):
+                return 4
+
+            def add(self, obj):
+                self.new.append(obj)
+
+        fake_db = _FakeSession()
+        created = notifications.notify(
+            fake_db,  # type: ignore[arg-type]
+            user_id=donor.id,
+            type="concurrency_test",
+            title="Locked seq",
+        )
+        assert created is not None
+        assert created.seq == 5
+        assert len(executed_sql) == 1
+        assert "pg_advisory_xact_lock" in executed_sql[0][0]
+        assert executed_sql[0][1] == {"ns": 738201, "uid": donor.id}
+
 
 class TestNotificationApiImprovements:
     def test_unread_count_filter_and_utc_timestamps(self, client, isolated_env):
@@ -427,7 +472,24 @@ class TestWorkflowNotifications:
             n["type"] == "need_matched" for n in _list_notifications(client, donor_e)["items"]
         )
 
-        # Editing the active need does NOT re-notify A or B.
+        # Org owner and active admin also receive need_published notifications.
+        org_published = [
+            n
+            for n in _list_notifications(client, org_token)["items"]
+            if n["type"] == "need_published"
+        ]
+        admin_published = [
+            n
+            for n in _list_notifications(client, admin_token, page_size=50)["items"]
+            if n["type"] == "need_published"
+        ]
+        assert len(org_published) == 1 and org_published[0]["link"] == "/organization"
+        assert (
+            len(admin_published) == 1
+            and admin_published[0]["link"] == f"/admin/organizations/{org_id}"
+        )
+
+        # Editing the active need does NOT re-notify donors, org owner, or admins.
         patch_res = client.patch(
             f"/api/needs/{need_id}",
             json={"title": "Winter Sweaters Updated", "quantity_required": 30},
@@ -436,6 +498,12 @@ class TestWorkflowNotifications:
         assert patch_res.status_code == 200
         assert len(
             [n for n in _list_notifications(client, donor_a)["items"] if n["type"] == "need_matched"]
+        ) == 1
+        assert len(
+            [n for n in _list_notifications(client, org_token)["items"] if n["type"] in ("need_published", "need_reactivated")]
+        ) == 1
+        assert len(
+            [n for n in _list_notifications(client, admin_token, page_size=50)["items"] if n["type"] in ("need_published", "need_reactivated")]
         ) == 1
 
         # Pausing does not notify; Donor F creates pending donation while paused; resuming notifies F ONLY.
@@ -473,6 +541,22 @@ class TestWorkflowNotifications:
             n for n in _list_notifications(client, donor_f)["items"] if n["type"] == "need_matched"
         ]
         assert len(f_matches) == 1 and f_matches[0]["link"] == expected_link
+
+        org_reactivated = [
+            n
+            for n in _list_notifications(client, org_token)["items"]
+            if n["type"] == "need_reactivated"
+        ]
+        admin_reactivated = [
+            n
+            for n in _list_notifications(client, admin_token, page_size=50)["items"]
+            if n["type"] == "need_reactivated"
+        ]
+        assert len(org_reactivated) == 1 and org_reactivated[0]["link"] == "/organization"
+        assert (
+            len(admin_reactivated) == 1
+            and admin_reactivated[0]["link"] == f"/admin/organizations/{org_id}"
+        )
 
     def test_org_application_decisions_and_upi_notifications(
         self, client, admin_token, isolated_env

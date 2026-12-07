@@ -26,6 +26,7 @@ import type { AppNotification } from "@/types/workflow";
 export type NotificationFilter = "all" | "unread";
 
 const DEFAULT_PAGE_SIZE = 10;
+const RECENT_PREVIEW_SIZE = 5;
 const POLL_INTERVAL_MS = 60_000;
 const FOCUS_THROTTLE_MS = 5_000;
 const MUTATION_DEBOUNCE_MS = 250;
@@ -46,7 +47,7 @@ export interface NotificationContextValue {
   markingIds: ReadonlySet<string>;
   markingAll: boolean;
   setBellOpen: (open: boolean) => void;
-  refreshNotifications: (options?: { silent?: boolean }) => Promise<void>;
+  refreshNotifications: (options?: { silent?: boolean; syncRecent?: boolean }) => Promise<void>;
   refreshUnreadCount: () => Promise<void>;
   loadMore: () => Promise<void>;
   markAsRead: (id: string) => Promise<boolean>;
@@ -96,6 +97,9 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
 
   const mountedRef = useRef<boolean>(true);
   const sessionEpochRef = useRef<number>(0);
+  const listSeqRef = useRef<number>(0);
+  const recentSeqRef = useRef<number>(0);
+  const unreadSeqRef = useRef<number>(0);
   const userIdRef = useRef<string | null>(null);
   const initializedRouteRef = useRef<string | null>(null);
   const filterRef = useRef<NotificationFilter>("all");
@@ -142,46 +146,131 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     return typeof pageData?.unread === "number" ? pageData.unread : 0;
   }, []);
 
+  const refreshRecentNotifications = useCallback(async () => {
+    const activeUserId = userIdRef.current;
+    if (!activeUserId) return;
+
+    const epoch = sessionEpochRef.current;
+    const recentSeq = ++recentSeqRef.current;
+    try {
+      const data = await listNotifications({
+        page: 1,
+        page_size: RECENT_PREVIEW_SIZE,
+        unread_only: false,
+      });
+      if (!canApplyResult(epoch, activeUserId) || recentSeq !== recentSeqRef.current) {
+        return;
+      }
+      const items = Array.isArray(data?.items) ? data.items : [];
+      setRecentNotifications(items.slice(0, RECENT_PREVIEW_SIZE));
+      if (typeof data?.unread === "number") {
+        setUnreadCount(data.unread);
+      }
+    } catch (err) {
+      if (!canApplyResult(epoch, activeUserId) || recentSeq !== recentSeqRef.current) {
+        return;
+      }
+      if (!isAuthExpiryError(err)) {
+        setError(formatNotificationError(err));
+      }
+    }
+  }, [canApplyResult]);
+
   const refreshNotifications = useCallback(
-    async (options?: { silent?: boolean; targetFilter?: NotificationFilter }) => {
+    async (options?: {
+      silent?: boolean;
+      targetFilter?: NotificationFilter;
+      syncRecent?: boolean;
+    }) => {
       const activeUserId = userIdRef.current;
       if (!activeUserId) return;
 
       const epoch = sessionEpochRef.current;
       const activeFilter = options?.targetFilter ?? filterRef.current;
+      const listSeq = ++listSeqRef.current;
+      const shouldSyncRecent =
+        activeFilter === "all" || (options?.syncRecent ?? true);
+      const recentSeq =
+        activeFilter === "unread" && shouldSyncRecent ? ++recentSeqRef.current : recentSeqRef.current;
+
       if (!options?.silent) {
         setLoading(true);
       }
       setError(null);
 
       try {
-        const data = await listNotifications({
-          page: 1,
-          page_size: DEFAULT_PAGE_SIZE,
-          unread_only: activeFilter === "unread",
-        });
-        if (!canApplyResult(epoch, activeUserId)) return;
-
-        const items = Array.isArray(data?.items) ? data.items : [];
-        setNotifications(items);
-        setTotal(typeof data?.total === "number" ? data.total : items.length);
-        setPage(1);
-        if (typeof data?.unread === "number") {
-          setUnreadCount(data.unread);
-        }
         if (activeFilter === "all") {
-          setRecentNotifications(items.slice(0, 5));
+          const allRecentSeq = ++recentSeqRef.current;
+          const data = await listNotifications({
+            page: 1,
+            page_size: DEFAULT_PAGE_SIZE,
+            unread_only: false,
+          });
+          if (!canApplyResult(epoch, activeUserId)) return;
+
+          const items = Array.isArray(data?.items) ? data.items : [];
+          if (listSeq === listSeqRef.current) {
+            setNotifications(items);
+            setTotal(typeof data?.total === "number" ? data.total : items.length);
+            setPage(1);
+            if (typeof data?.unread === "number") {
+              setUnreadCount(data.unread);
+            }
+          }
+          if (allRecentSeq === recentSeqRef.current) {
+            setRecentNotifications(items.slice(0, RECENT_PREVIEW_SIZE));
+          }
         } else {
-          // Keep dropdown/dashboard recent preview synced even while viewing "Unread" tab.
-          setRecentNotifications((prev) => (prev.length === 0 ? items.slice(0, 5) : prev));
+          const [filteredData, recentData] = await Promise.all([
+            listNotifications({
+              page: 1,
+              page_size: DEFAULT_PAGE_SIZE,
+              unread_only: true,
+            }),
+            shouldSyncRecent
+              ? listNotifications({
+                  page: 1,
+                  page_size: RECENT_PREVIEW_SIZE,
+                  unread_only: false,
+                })
+              : Promise.resolve(null),
+          ]);
+          if (!canApplyResult(epoch, activeUserId)) return;
+
+          const filteredItems = Array.isArray(filteredData?.items) ? filteredData.items : [];
+          if (listSeq === listSeqRef.current) {
+            setNotifications(filteredItems);
+            setTotal(
+              typeof filteredData?.total === "number"
+                ? filteredData.total
+                : filteredItems.length,
+            );
+            setPage(1);
+            if (typeof filteredData?.unread === "number") {
+              setUnreadCount(filteredData.unread);
+            }
+          }
+          if (recentData && recentSeq === recentSeqRef.current) {
+            const recentItems = Array.isArray(recentData.items) ? recentData.items : [];
+            setRecentNotifications(recentItems.slice(0, RECENT_PREVIEW_SIZE));
+            if (typeof recentData.unread === "number") {
+              setUnreadCount(recentData.unread);
+            }
+          }
         }
       } catch (err) {
-        if (!canApplyResult(epoch, activeUserId)) return;
+        if (!canApplyResult(epoch, activeUserId) || listSeq !== listSeqRef.current) {
+          return;
+        }
         if (!isAuthExpiryError(err)) {
           setError(formatNotificationError(err));
         }
       } finally {
-        if (canApplyResult(epoch, activeUserId) && !options?.silent) {
+        if (
+          canApplyResult(epoch, activeUserId) &&
+          listSeq === listSeqRef.current &&
+          !options?.silent
+        ) {
           setLoading(false);
         }
       }
@@ -194,31 +283,45 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     if (!activeUserId) return;
 
     const epoch = sessionEpochRef.current;
+    const unreadSeq = ++unreadSeqRef.current;
     try {
       const nextUnread = await fetchUnreadSafe();
-      if (!canApplyResult(epoch, activeUserId)) return;
+      if (!canApplyResult(epoch, activeUserId) || unreadSeq !== unreadSeqRef.current) {
+        return;
+      }
 
       const previousUnread = unreadRef.current;
       setUnreadCount(nextUnread);
 
-      // Only fetch the list when unread count changed or dropdown/feed needs fresh items.
-      if (nextUnread !== previousUnread || bellOpenRef.current) {
-        await refreshNotifications({ silent: true });
+      if (nextUnread !== previousUnread) {
+        await refreshNotifications({ silent: true, syncRecent: true });
+      } else if (bellOpenRef.current) {
+        await refreshRecentNotifications();
       }
     } catch (err) {
-      if (!canApplyResult(epoch, activeUserId)) return;
+      if (!canApplyResult(epoch, activeUserId) || unreadSeq !== unreadSeqRef.current) {
+        return;
+      }
       if (!isAuthExpiryError(err)) {
         setError(formatNotificationError(err));
       }
     }
-  }, [canApplyResult, fetchUnreadSafe, refreshNotifications]);
+  }, [
+    canApplyResult,
+    fetchUnreadSafe,
+    refreshNotifications,
+    refreshRecentNotifications,
+  ]);
 
   const setFilter = useCallback(
     (next: NotificationFilter) => {
       if (next === filterRef.current) return;
       filterRef.current = next;
       setFilterState(next);
-      void refreshNotifications({ targetFilter: next });
+      void refreshNotifications({
+        targetFilter: next,
+        syncRecent: recentNotificationsRef.current.length === 0,
+      });
     },
     [refreshNotifications],
   );
@@ -228,6 +331,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     if (!activeUserId || loadingMore) return;
 
     const epoch = sessionEpochRef.current;
+    const startListSeq = listSeqRef.current;
     const nextPage = page + 1;
     const activeFilter = filterRef.current;
     setLoadingMore(true);
@@ -239,7 +343,9 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         page_size: DEFAULT_PAGE_SIZE,
         unread_only: activeFilter === "unread",
       });
-      if (!canApplyResult(epoch, activeUserId)) return;
+      if (!canApplyResult(epoch, activeUserId) || startListSeq !== listSeqRef.current) {
+        return;
+      }
 
       const nextItems = Array.isArray(data?.items) ? data.items : [];
       setNotifications((prev) => {
@@ -374,6 +480,9 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   // Reset state immediately on logout or user switch, and initialize for the new user.
   useEffect(() => {
     sessionEpochRef.current += 1;
+    listSeqRef.current += 1;
+    recentSeqRef.current += 1;
+    unreadSeqRef.current += 1;
     userIdRef.current = user?.id ?? null;
 
     if (mutationTimerRef.current !== null) {
@@ -465,8 +574,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       }
       mutationTimerRef.current = window.setTimeout(() => {
         mutationTimerRef.current = null;
-        void refreshUnreadCount();
-        void refreshNotifications({ silent: true });
+        void refreshNotifications({ silent: true, syncRecent: true });
       }, MUTATION_DEBOUNCE_MS);
     });
 
@@ -477,12 +585,16 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         mutationTimerRef.current = null;
       }
     };
-  }, [user?.id, refreshNotifications, refreshUnreadCount]);
+  }, [user?.id, refreshNotifications]);
 
-  // Refresh recent list when bell dropdown opens.
+  // Refresh recent list (always All filter) when bell dropdown opens.
   useEffect(() => {
     if (!user || !bellOpen) return;
-    void refreshNotifications({ silent: recentNotifications.length > 0 });
+    if (filterRef.current === "all") {
+      void refreshNotifications({ silent: recentNotificationsRef.current.length > 0 });
+    } else {
+      void refreshRecentNotifications();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bellOpen]);
 

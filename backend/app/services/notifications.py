@@ -8,7 +8,7 @@ the notification too.
 import logging
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.constants import ACCOUNT_ACTIVE, ROLE_ADMIN
@@ -86,6 +86,16 @@ def notify(
         if existing_id is not None:
             return None
 
+    # On PostgreSQL, serialize per-user seq allocation within the caller's
+    # transaction so concurrent requests notifying the same user cannot read
+    # the same MAX(seq). SQLite already serializes write transactions.
+    dialect_name = db.bind.dialect.name if db.bind is not None else ""
+    if dialect_name == "postgresql":
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(:ns, hashtext(:uid))"),
+            {"ns": 738201, "uid": normalized_user_id},
+        )
+
     # SessionLocal uses autoflush=False, so include pending Notifications in db.new
     # alongside committed DB rows to prevent seq collisions within one transaction.
     pending_max = max(
@@ -129,7 +139,9 @@ def notify_admins(
 ) -> list[Notification]:
     """Queue a notification for every active administrator inside the caller's transaction."""
     admin_ids = db.scalars(
-        select(User.id).where(User.role == ROLE_ADMIN, User.status == ACCOUNT_ACTIVE)
+        select(User.id)
+        .where(User.role == ROLE_ADMIN, User.status == ACCOUNT_ACTIVE)
+        .order_by(User.id.asc())
     ).all()
     created: list[Notification] = []
     for admin_id in admin_ids:
