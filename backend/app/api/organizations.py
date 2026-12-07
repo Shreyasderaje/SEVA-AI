@@ -36,6 +36,7 @@ from app.schemas.organization import (
     VerificationDecision,
     VerificationStatus,
 )
+from app.services import notifications
 from app.services.audit import log_audit
 from app.services.organization_access import get_own_organization
 from app.services.storage import (
@@ -119,6 +120,24 @@ async def apply(
             target_id=organization.id,
             note=f"Application submitted for {organization.name}",
             ip=request.client.host if request.client else None,
+        )
+        notifications.notify_admins(
+            db,
+            type="org_application_submitted",
+            title="New organization application",
+            body=f"Organization '{organization.name}' applied for verification.",
+            link=f"/admin/organizations/{organization.id}",
+        )
+        notifications.notify(
+            db,
+            user_id=user.id,
+            type="org_application_received",
+            title="Organization application received",
+            body=(
+                f"Your verification application for '{organization.name}' has been "
+                "submitted and is pending admin review."
+            ),
+            link="/organization",
         )
         db.commit()
     except Exception:
@@ -333,6 +352,42 @@ def _decide(
         + (f" | reason: {reason.strip()}" if reason and reason.strip() else ""),
         ip=request.client.host if request.client else None,
     )
+    if decision == VERIFICATION_VERIFIED:
+        notifications.notify(
+            db,
+            user_id=organization.owner_user_id,
+            type="org_verified",
+            title="Organization verified",
+            body=(
+                f"'{organization.name}' has been verified and can now publish needs "
+                "and receive donation offers."
+            ),
+            link="/organization",
+        )
+    elif decision == VERIFICATION_REJECTED:
+        notifications.notify(
+            db,
+            user_id=organization.owner_user_id,
+            type="org_rejected",
+            title="Organization application rejected",
+            body=(
+                f"Your verification application for '{organization.name}' was rejected. "
+                f"Reason: {organization.rejection_reason}"
+            ),
+            link="/organization/apply",
+        )
+    elif decision == VERIFICATION_SUSPENDED:
+        notifications.notify(
+            db,
+            user_id=organization.owner_user_id,
+            type="org_suspended",
+            title="Organization suspended",
+            body=(
+                f"'{organization.name}' has been suspended. "
+                f"Reason: {organization.rejection_reason}"
+            ),
+            link="/organization",
+        )
     db.commit()
     db.refresh(organization)
     return organization
@@ -403,6 +458,14 @@ def admin_upi_approve(
         note=f"UPI details approved for {organization.name}",
         ip=request.client.host if request.client else None,
     )
+    notifications.notify(
+        db,
+        user_id=organization.owner_user_id,
+        type="upi_approved",
+        title="UPI payment details approved",
+        body=f"Your UPI ID ({organization.upi_id}) for '{organization.name}' has been approved.",
+        link="/organization/payments",
+    )
     db.commit()
     return {"upi_id": organization.upi_id, "upi_status": organization.upi_status}
 
@@ -431,6 +494,14 @@ def admin_upi_reject(
         target_id=organization.id,
         note=f"UPI details rejected for {organization.name} | reason: {reason}",
         ip=request.client.host if request.client else None,
+    )
+    notifications.notify(
+        db,
+        user_id=organization.owner_user_id,
+        type="upi_rejected",
+        title="UPI payment details rejected",
+        body=f"Your UPI setup for '{organization.name}' was rejected. Reason: {reason}",
+        link="/organization/payments",
     )
     db.commit()
     return {"upi_id": organization.upi_id, "upi_status": organization.upi_status}

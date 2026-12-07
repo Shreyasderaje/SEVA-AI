@@ -7,7 +7,12 @@ export interface AppNotification {
   body: string | null;
   link: string | null;
   read: boolean;
+  read_at?: string | null;
   created_at: string;
+}
+
+export interface UnreadNotificationCount {
+  unread: number;
 }
 
 export interface NotificationsPageData {

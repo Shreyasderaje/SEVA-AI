@@ -23,6 +23,8 @@ from app.core.constants import (
     DONATION_CANCELLED,
     DONATION_OFFERED,
     DONATION_PENDING,
+    OFFER_SENT,
+    OFFER_WITHDRAWN,
     ROLE_ADMIN,
     ROLE_DONOR,
 )
@@ -41,6 +43,7 @@ from app.schemas.donation import (
     DonationSummaryCounts,
     DonationSummaryOut,
 )
+from app.services import notifications
 from app.services.audit import log_audit
 from app.services.donations import next_reference, record_status_transition
 from app.services.storage import delete_stored_objects, save_donation_image
@@ -254,6 +257,24 @@ async def create_donation(
             note=f"Donation {donation.reference} created",
             ip=request.client.host if request.client else None,
         )
+        notifications.notify(
+            db,
+            user_id=user.id,
+            type="donation_created",
+            title="Donation submitted",
+            body=(
+                f"Your donation '{donation.title}' ({donation.reference}) is pending "
+                "matching with verified organizations."
+            ),
+            link=f"/donations/{donation.id}",
+        )
+        notifications.notify_admins(
+            db,
+            type="donation_submitted",
+            title="New donation submitted",
+            body=f"Donation '{donation.title}' ({donation.reference}) was submitted for matching.",
+            link="/admin",
+        )
         db.commit()
     except Exception:
         db.rollback()
@@ -373,6 +394,27 @@ def cancel_donation(
         actor_user_id=user.id,
         note="Cancelled by donor",
     )
+    active_offers = db.scalars(
+        select(DonationOffer).where(
+            DonationOffer.donation_id == donation.id,
+            DonationOffer.status == OFFER_SENT,
+        )
+    ).all()
+    for offer in active_offers:
+        offer.status = OFFER_WITHDRAWN
+        org = db.get(Organization, offer.organization_id)
+        if org is not None and org.owner_user_id:
+            notifications.notify(
+                db,
+                user_id=org.owner_user_id,
+                type="offer_withdrawn",
+                title="Offer withdrawn by donor",
+                body=(
+                    f"The donor cancelled donation '{donation.title}' "
+                    f"({donation.reference}), so the pending offer has been withdrawn."
+                ),
+                link="/organization/offers",
+            )
     log_audit(
         db,
         actor_user_id=user.id,

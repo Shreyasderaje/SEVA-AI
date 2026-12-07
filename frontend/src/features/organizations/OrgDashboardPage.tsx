@@ -27,6 +27,7 @@ import {
   MetricCard,
   StatusBadge,
 } from "@/components/dashboard/DashboardPrimitives";
+import { RecentNotificationsCard } from "@/components/dashboard/RecentNotificationsCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -660,6 +661,15 @@ export function OrgDashboardPage() {
             )}
           </CardContent>
         </Card>
+
+        {/* Organization Notification Summary (offers, pickups, payments & verification decisions) */}
+        <RecentNotificationsCard
+          requireProvider
+          title="Organization notifications"
+          description="Incoming offers, pickup updates, verified payments, and admin decisions"
+          emptyMessage="No organization notifications yet. New offers, pickups, and admin updates appear here."
+          limit={3}
+        />
 
         {/* Fulfilment dialog */}
         <Dialog open={fulfilTarget !== null} onOpenChange={(open) => !open && setFulfilTarget(null)}>

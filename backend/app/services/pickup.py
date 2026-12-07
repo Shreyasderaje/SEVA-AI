@@ -227,15 +227,27 @@ def complete_offer(
             + (" (capped at the remaining need)." if delta < quantity_received else "")
         )
 
-    for recipient in {donation.donor_id, _org_owner(db, offer)}:
+    completed_body = (
+        f"{donation.reference} completed — {quantity_received:.4g} {donation.unit} received."
+        + (f" {need_note}" if need_note else "")
+    )
+    notifications.notify(
+        db,
+        user_id=donation.donor_id,
+        type="donation_completed",
+        title=f"Donation completed: {donation.title}",
+        body=completed_body,
+        link=f"/donations/{donation.id}",
+    )
+    org_owner = _org_owner(db, offer)
+    if org_owner and org_owner != donation.donor_id:
         notifications.notify(
             db,
-            user_id=recipient,
+            user_id=org_owner,
             type="donation_completed",
             title=f"Donation completed: {donation.title}",
-            body=f"{donation.reference} completed — {quantity_received:.4g} {donation.unit} received."
-            + (f" {need_note}" if need_note else ""),
-            link=f"/donations/{donation.id}",
+            body=completed_body,
+            link="/organization/offers",
         )
     log_audit(
         db,

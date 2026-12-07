@@ -31,6 +31,7 @@ from app.schemas.need import (
     NeedUpdateRequest,
 )
 from app.services.audit import log_audit
+from app.services.matching import notify_eligible_donors_for_need
 from app.services.organization_access import get_own_organization
 
 router = APIRouter(prefix="/api/needs", tags=["needs"])
@@ -107,6 +108,7 @@ def create_need(
         notes=(payload.notes or "").strip() or None,
     )
     db.add(need)
+    db.flush()
     log_audit(
         db,
         actor_user_id=user.id,
@@ -115,6 +117,7 @@ def create_need(
         target_id=need.id,
         note=f"Need '{need.title}' created by {organization.name}",
     )
+    notify_eligible_donors_for_need(db, organization, need)
     db.commit()
     db.refresh(need)
     return _serialize(db, need)
@@ -263,6 +266,7 @@ def change_need_status(
         raise HTTPException(
             409, f"Cannot change need status from {need.status} to {requested}"
         )
+    previous_status = need.status
     need.status = requested
     log_audit(
         db,
@@ -272,6 +276,9 @@ def change_need_status(
         target_id=need.id,
         note=f"Need '{need.title}' -> {requested}",
     )
+    if previous_status == NEED_PAUSED and requested == NEED_ACTIVE:
+        organization = get_own_organization(db, user)
+        notify_eligible_donors_for_need(db, organization, need)
     db.commit()
     db.refresh(need)
     return _serialize(db, need)
