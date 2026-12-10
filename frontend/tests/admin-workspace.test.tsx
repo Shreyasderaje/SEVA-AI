@@ -21,6 +21,9 @@ const workflowMocks = vi.hoisted(() => ({
   adminListPayments: vi.fn(),
   adminVerifyPayment: vi.fn(),
   adminRejectPayment: vi.fn(),
+  adminListUpiOrganizations: vi.fn(),
+  adminApproveOrganizationUpi: vi.fn(),
+  adminRejectOrganizationUpi: vi.fn(),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -62,6 +65,12 @@ vi.mock("@/lib/workflow-api", () => ({
   adminListPayments: (...args: unknown[]) => workflowMocks.adminListPayments(...args),
   adminVerifyPayment: (...args: unknown[]) => workflowMocks.adminVerifyPayment(...args),
   adminRejectPayment: (...args: unknown[]) => workflowMocks.adminRejectPayment(...args),
+  adminListUpiOrganizations: (...args: unknown[]) =>
+    workflowMocks.adminListUpiOrganizations(...args),
+  adminApproveOrganizationUpi: (...args: unknown[]) =>
+    workflowMocks.adminApproveOrganizationUpi(...args),
+  adminRejectOrganizationUpi: (...args: unknown[]) =>
+    workflowMocks.adminRejectOrganizationUpi(...args),
   listNotifications: vi.fn().mockResolvedValue({ items: [], total: 0, unread: 1, page: 1, page_size: 10 }),
   markNotificationRead: vi.fn(),
   markAllNotificationsRead: vi.fn(),
@@ -127,6 +136,7 @@ const ANALYTICS_FIXTURE = {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  workflowMocks.adminListUpiOrganizations.mockResolvedValue([]);
 });
 
 describe("AdminAnalyticsPage (Phase D)", () => {

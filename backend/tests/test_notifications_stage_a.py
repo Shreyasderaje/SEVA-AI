@@ -615,7 +615,7 @@ class TestWorkflowNotifications:
             == 201
         )
         assert any(
-            n["type"] == "upi_setup_submitted" and n["link"] == "/admin/payments"
+            n["type"] == "upi_setup_submitted" and n["link"] == "/admin/payments?tab=upi"
             for n in _list_notifications(client, admin_token, page_size=50)["items"]
         )
         assert (

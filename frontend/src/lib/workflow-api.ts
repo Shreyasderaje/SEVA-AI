@@ -2,6 +2,8 @@
 
 import { apiFetch } from "@/lib/api";
 import type {
+  AdminUpiDecisionResponse,
+  AdminUpiOrganization,
   NotificationsPageData,
   Offer,
   PaymentInfo,
@@ -117,6 +119,36 @@ export function submitUpiSetup(upiId: string, qrFile?: File): Promise<UpiSetupSt
 
 export function getUpiSetup(): Promise<UpiSetupStatus> {
   return apiFetch<UpiSetupStatus>("/api/payments/setup");
+}
+
+export function adminListUpiOrganizations(
+  status?: string,
+): Promise<AdminUpiOrganization[]> {
+  const query = new URLSearchParams();
+  if (status) query.set("status", status);
+  const suffix = query.toString();
+  return apiFetch<AdminUpiOrganization[]>(
+    `/api/payments/upi/organizations${suffix ? `?${suffix}` : ""}`,
+  );
+}
+
+export function adminApproveOrganizationUpi(
+  organizationId: string,
+): Promise<AdminUpiDecisionResponse> {
+  return apiFetch<AdminUpiDecisionResponse>(
+    `/api/organizations/admin/${organizationId}/upi-approve`,
+    { method: "POST" },
+  );
+}
+
+export function adminRejectOrganizationUpi(
+  organizationId: string,
+  reason: string,
+): Promise<AdminUpiDecisionResponse> {
+  return apiFetch<AdminUpiDecisionResponse>(
+    `/api/organizations/admin/${organizationId}/upi-reject`,
+    { method: "POST", body: { reason } },
+  );
 }
 
 export function getDonationPaymentInfo(donationId: string): Promise<PaymentInfo> {

@@ -263,3 +263,200 @@ class TestPayments:
     def test_anonymous_payments_denied(self, client):
         assert client.get("/api/payments/mine").status_code == 401
         assert client.get("/api/payments/admin/all").status_code == 401
+
+    def test_admin_upi_queue_lifecycle_and_rbac(self, client, admin_token):
+        from tests.conftest import make_jpeg_bytes
+
+        donor, org_token, donation_id, org_id = self._accepted_donation(
+            client, admin_token, "upi-queue"
+        )
+
+        # Org submits UPI details with QR image -> pending_approval queue only (no PaymentRecord).
+        submit = client.post(
+            "/api/payments/setup",
+            data={"upi_id": "sevatrust@okicici"},
+            files={"qr_image": ("qr.jpg", make_jpeg_bytes(), "image/jpeg")},
+            headers={"Authorization": f"Bearer {org_token}"},
+        )
+        assert submit.status_code == 201, submit.text
+        assert submit.json()["upi_status"] == "pending_approval"
+
+        # Notification carries /admin/payments?tab=upi destination.
+        admin_notifs = client.get(
+            "/api/notifications",
+            params={"page_size": 50},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        ).json()["items"]
+        assert any(
+            n["type"] == "upi_setup_submitted" and n["link"] == "/admin/payments?tab=upi"
+            for n in admin_notifs
+        )
+
+        # Pending queue returns enriched org UPI setup details; donor payments queue stays empty.
+        pending = client.get(
+            "/api/payments/upi/organizations",
+            params={"status": "pending_approval"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert pending.status_code == 200
+        rows = pending.json()
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["id"] == org_id
+        assert row["upi_id"] == "sevatrust@okicici"
+        assert row["upi_status"] == "pending_approval"
+        assert row["has_qr"] is True
+        assert row["qr_url"] == f"/api/payments/upi/organizations/{org_id}/qr"
+        assert row["submitted_at"] is not None
+
+        donor_payments_queue = client.get(
+            "/api/payments/admin/all",
+            params={"status": "submitted_unverified"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        ).json()
+        assert not any(p["organization_id"] == org_id for p in donor_payments_queue["items"])
+
+        # Admin can inspect protected QR while pending; donor cannot until approved.
+        admin_qr = client.get(row["qr_url"], headers={"Authorization": f"Bearer {admin_token}"})
+        assert admin_qr.status_code == 200
+        donor_qr = client.get(row["qr_url"], headers={"Authorization": f"Bearer {donor}"})
+        assert donor_qr.status_code == 404
+
+        # Unauthorized users (anon, donor, owning org) cannot list queue or approve/reject.
+        assert client.get("/api/payments/upi/organizations").status_code == 401
+        assert (
+            client.get(
+                "/api/payments/upi/organizations",
+                headers={"Authorization": f"Bearer {donor}"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/api/organizations/admin/{org_id}/upi-approve",
+                headers={"Authorization": f"Bearer {org_token}"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/api/organizations/admin/{org_id}/upi-reject",
+                json={"reason": "Self reject attempt"},
+                headers={"Authorization": f"Bearer {org_token}"},
+            ).status_code
+            == 403
+        )
+
+        # Admin rejects with validation + transition checks.
+        short_reject = client.post(
+            f"/api/organizations/admin/{org_id}/upi-reject",
+            json={"reason": "no"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert short_reject.status_code == 422
+
+        rejected = client.post(
+            f"/api/organizations/admin/{org_id}/upi-reject",
+            json={"reason": "Name does not match registered NGO"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert rejected.status_code == 200
+        assert rejected.json()["upi_status"] == "rejected"
+
+        # Duplicate rejection blocked cleanly with 409.
+        dup_reject = client.post(
+            f"/api/organizations/admin/{org_id}/upi-reject",
+            json={"reason": "Already rejected reason"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert dup_reject.status_code == 409
+
+        # Disappears from pending queue, appears under rejected, org sees rejection + reason.
+        assert (
+            client.get(
+                "/api/payments/upi/organizations",
+                params={"status": "pending_approval"},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            ).json()
+            == []
+        )
+        rejected_queue = client.get(
+            "/api/payments/upi/organizations",
+            params={"status": "rejected"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        ).json()
+        assert len(rejected_queue) == 1
+        assert rejected_queue[0]["rejection_reason"] == "Name does not match registered NGO"
+
+        org_setup = client.get(
+            "/api/payments/setup", headers={"Authorization": f"Bearer {org_token}"}
+        ).json()
+        assert org_setup["upi_status"] == "rejected"
+        assert org_setup["rejection_reason"] == "Name does not match registered NGO"
+
+        # Org resubmits -> back to pending_approval with cleared reason -> admin approves.
+        resubmit = client.post(
+            "/api/payments/setup",
+            data={"upi_id": "sevatrust.verified@okicici"},
+            headers={"Authorization": f"Bearer {org_token}"},
+        )
+        assert resubmit.status_code == 201
+        assert resubmit.json()["upi_status"] == "pending_approval"
+
+        approved = client.post(
+            f"/api/organizations/admin/{org_id}/upi-approve",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert approved.status_code == 200
+        assert approved.json()["upi_status"] == "approved"
+
+        # Duplicate approval blocked cleanly with 409.
+        assert (
+            client.post(
+                f"/api/organizations/admin/{org_id}/upi-approve",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            ).status_code
+            == 409
+        )
+
+        # Approved disappears from pending, appears under approved; org & donor see approved state.
+        assert (
+            client.get(
+                "/api/payments/upi/organizations",
+                params={"status": "pending_approval"},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            ).json()
+            == []
+        )
+        approved_queue = client.get(
+            "/api/payments/upi/organizations",
+            params={"status": "approved"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        ).json()
+        assert len(approved_queue) == 1
+        assert approved_queue[0]["upi_id"] == "sevatrust.verified@okicici"
+
+        org_after = client.get(
+            "/api/payments/setup", headers={"Authorization": f"Bearer {org_token}"}
+        ).json()
+        assert org_after["upi_status"] == "approved"
+        assert org_after["rejection_reason"] is None
+
+        # Donor payment info + QR become available; donor payment queue remains independent.
+        info = client.get(
+            f"/api/donations/{donation_id}/payment-info",
+            headers={"Authorization": f"Bearer {donor}"},
+        )
+        assert info.status_code == 200
+        assert info.json()["upi_id"] == "sevatrust.verified@okicici"
+        assert (
+            client.get(
+                row["qr_url"], headers={"Authorization": f"Bearer {donor}"}
+            ).status_code
+            == 200
+        )
+        all_donor_payments = client.get(
+            "/api/payments/admin/all",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        ).json()["items"]
+        assert not any(p["organization_id"] == org_id for p in all_donor_payments)

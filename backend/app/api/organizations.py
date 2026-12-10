@@ -448,7 +448,12 @@ def admin_upi_approve(
         raise HTTPException(404, "Organization not found")
     if not organization.upi_id:
         raise HTTPException(409, "This organization has not submitted UPI details.")
+    if organization.upi_status == "approved":
+        raise HTTPException(409, "UPI details are already approved.")
     organization.upi_status = "approved"
+    if organization.verification_status == VERIFICATION_VERIFIED:
+        organization.rejection_reason = None
+    organization.updated_at = notifications.utc_now_naive()
     log_audit(
         db,
         actor_user_id=user.id,
@@ -467,7 +472,11 @@ def admin_upi_approve(
         link="/organization/payments",
     )
     db.commit()
-    return {"upi_id": organization.upi_id, "upi_status": organization.upi_status}
+    return {
+        "id": organization.id,
+        "upi_id": organization.upi_id,
+        "upi_status": organization.upi_status,
+    }
 
 
 @router.post("/admin/{organization_id}/upi-reject")
@@ -481,11 +490,16 @@ def admin_upi_reject(
     organization = db.get(Organization, organization_id)
     if organization is None:
         raise HTTPException(404, "Organization not found")
+    if not organization.upi_id:
+        raise HTTPException(409, "This organization has not submitted UPI details.")
+    if organization.upi_status == "rejected":
+        raise HTTPException(409, "UPI details are already rejected.")
     reason = (payload.reason or "").strip()
     if len(reason) < 3:
         raise HTTPException(422, "A reason is required to reject UPI details.")
     organization.upi_status = "rejected"
     organization.rejection_reason = reason
+    organization.updated_at = notifications.utc_now_naive()
     log_audit(
         db,
         actor_user_id=user.id,
@@ -504,4 +518,9 @@ def admin_upi_reject(
         link="/organization/payments",
     )
     db.commit()
-    return {"upi_id": organization.upi_id, "upi_status": organization.upi_status}
+    return {
+        "id": organization.id,
+        "upi_id": organization.upi_id,
+        "upi_status": organization.upi_status,
+        "rejection_reason": organization.rejection_reason,
+    }
