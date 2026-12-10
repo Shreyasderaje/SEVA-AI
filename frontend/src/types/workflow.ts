@@ -80,9 +80,37 @@ export interface PaymentRecordView {
   created_at: string;
 }
 
+export type OrganizationUpiStatus =
+  | "none"
+  | "pending_approval"
+  | "approved"
+  | "rejected";
+
 export interface UpiSetupStatus {
   upi_id: string | null;
-  upi_status: "none" | "pending_approval" | "approved" | "rejected" | null;
+  upi_status: OrganizationUpiStatus | null;
   has_qr: boolean;
+  rejection_reason?: string | null;
+}
+
+export interface AdminUpiOrganization {
+  id: string;
+  name: string;
+  org_type?: string | null;
+  verification_status: string;
+  representative_name?: string | null;
+  contact_email?: string | null;
+  upi_id: string | null;
+  upi_status: OrganizationUpiStatus;
+  has_qr: boolean;
+  qr_url?: string | null;
+  rejection_reason?: string | null;
+  submitted_at?: string | null;
+}
+
+export interface AdminUpiDecisionResponse {
+  id?: string;
+  upi_id: string | null;
+  upi_status: OrganizationUpiStatus;
   rejection_reason?: string | null;
 }

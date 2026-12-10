@@ -93,13 +93,16 @@ async def submit_upi_setup(
         if uploaded_qr_key is not None:
             organization.upi_qr_path = uploaded_qr_key
         organization.upi_status = "pending_approval"
+        if organization.verification_status == VERIFICATION_VERIFIED:
+            organization.rejection_reason = None
+        organization.updated_at = notifications.utc_now_naive()
 
         notifications.notify_admins(
             db,
             type="upi_setup_submitted",
             title=f"UPI setup submitted: {organization.name}",
             body="Review and approve the organization's payment details.",
-            link="/admin/payments",
+            link="/admin/payments?tab=upi",
         )
         log_audit(
             db,
@@ -280,15 +283,29 @@ def admin_upi_organizations(
         if status_filter not in UPI_STATUSES:
             raise HTTPException(422, "Unknown UPI status filter")
         query = query.where(Organization.upi_status == status_filter)
-    rows = db.scalars(query.order_by(Organization.name.asc())).all()
+    rows = db.scalars(
+        query.order_by(Organization.updated_at.desc(), Organization.name.asc())
+    ).all()
     return [
         {
             "id": org.id,
             "name": org.name,
+            "org_type": org.org_type,
             "verification_status": org.verification_status,
+            "representative_name": org.representative_name,
+            "contact_email": org.contact_email,
             "upi_id": org.upi_id,
             "upi_status": org.upi_status,
             "has_qr": org.upi_qr_path is not None,
+            "qr_url": (
+                f"/api/payments/upi/organizations/{org.id}/qr"
+                if org.upi_qr_path
+                else None
+            ),
+            "rejection_reason": (
+                org.rejection_reason if org.upi_status == "rejected" else None
+            ),
+            "submitted_at": notifications.to_utc_iso(org.updated_at),
         }
         for org in rows
     ]
