@@ -363,13 +363,18 @@ class TestPayments:
         assert rejected.status_code == 200
         assert rejected.json()["upi_status"] == "rejected"
 
-        # Duplicate rejection blocked cleanly with 409.
+        # Duplicate rejection blocked cleanly with 409; approving a rejected setup directly is also 409.
         dup_reject = client.post(
             f"/api/organizations/admin/{org_id}/upi-reject",
             json={"reason": "Already rejected reason"},
             headers={"Authorization": f"Bearer {admin_token}"},
         )
         assert dup_reject.status_code == 409
+        approve_rejected = client.post(
+            f"/api/organizations/admin/{org_id}/upi-approve",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert approve_rejected.status_code == 409
 
         # Disappears from pending queue, appears under rejected, org sees rejection + reason.
         assert (
@@ -410,10 +415,18 @@ class TestPayments:
         assert approved.status_code == 200
         assert approved.json()["upi_status"] == "approved"
 
-        # Duplicate approval blocked cleanly with 409.
+        # Duplicate approval and rejecting an already approved setup are blocked cleanly with 409.
         assert (
             client.post(
                 f"/api/organizations/admin/{org_id}/upi-approve",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            ).status_code
+            == 409
+        )
+        assert (
+            client.post(
+                f"/api/organizations/admin/{org_id}/upi-reject",
+                json={"reason": "Should not reject approved setup"},
                 headers={"Authorization": f"Bearer {admin_token}"},
             ).status_code
             == 409
@@ -460,3 +473,36 @@ class TestPayments:
             headers={"Authorization": f"Bearer {admin_token}"},
         ).json()["items"]
         assert not any(p["organization_id"] == org_id for p in all_donor_payments)
+
+    def test_suspended_org_pending_upi_cannot_be_approved(self, client, admin_token):
+        org_token = self._org(client, admin_token, "pay.org.sus@example.com", "Suspended UPI Org")
+        org_id = self._org_id(client, org_token)
+
+        submit = client.post(
+            "/api/payments/setup",
+            data={"upi_id": "suspended@okaxis"},
+            headers={"Authorization": f"Bearer {org_token}"},
+        )
+        assert submit.status_code == 201
+        assert submit.json()["upi_status"] == "pending_approval"
+
+        suspend = client.post(
+            f"/api/organizations/admin/{org_id}/suspend",
+            json={"reason": "Audit compliance hold"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert suspend.status_code == 200
+
+        approve_suspended = client.post(
+            f"/api/organizations/admin/{org_id}/upi-approve",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert approve_suspended.status_code == 409
+        assert "verified" in approve_suspended.json()["detail"].lower()
+
+        approved_list = client.get(
+            "/api/payments/upi/organizations",
+            params={"status": "approved"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        ).json()
+        assert not any(item["id"] == org_id for item in approved_list)

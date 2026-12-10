@@ -631,6 +631,15 @@ class TestWorkflowNotifications:
         assert upi_rej["link"] == "/organization/payments"
         assert "Incorrect handle" in (upi_rej["body"] or "")
 
+        # Resubmit corrected UPI details -> pending_approval -> admin approves.
+        assert (
+            client.post(
+                "/api/payments/setup",
+                data={"upi_id": "carefoundation.verified@okbank"},
+                headers=auth_headers(org_token),
+            ).status_code
+            == 201
+        )
         assert (
             client.post(
                 f"/api/organizations/admin/{org_id}/upi-approve",

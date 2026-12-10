@@ -448,11 +448,19 @@ def admin_upi_approve(
         raise HTTPException(404, "Organization not found")
     if not organization.upi_id:
         raise HTTPException(409, "This organization has not submitted UPI details.")
-    if organization.upi_status == "approved":
-        raise HTTPException(409, "UPI details are already approved.")
+    if organization.upi_status != "pending_approval":
+        raise HTTPException(
+            409,
+            f"Cannot approve UPI details from status '{organization.upi_status}'.",
+        )
+    if organization.verification_status != VERIFICATION_VERIFIED:
+        raise HTTPException(
+            409,
+            f"Only verified organizations can have approved UPI details "
+            f"(current verification status: {organization.verification_status}).",
+        )
     organization.upi_status = "approved"
-    if organization.verification_status == VERIFICATION_VERIFIED:
-        organization.rejection_reason = None
+    organization.rejection_reason = None
     organization.updated_at = notifications.utc_now_naive()
     log_audit(
         db,
@@ -492,8 +500,11 @@ def admin_upi_reject(
         raise HTTPException(404, "Organization not found")
     if not organization.upi_id:
         raise HTTPException(409, "This organization has not submitted UPI details.")
-    if organization.upi_status == "rejected":
-        raise HTTPException(409, "UPI details are already rejected.")
+    if organization.upi_status != "pending_approval":
+        raise HTTPException(
+            409,
+            f"Cannot reject UPI details from status '{organization.upi_status}'.",
+        )
     reason = (payload.reason or "").strip()
     if len(reason) < 3:
         raise HTTPException(422, "A reason is required to reject UPI details.")
