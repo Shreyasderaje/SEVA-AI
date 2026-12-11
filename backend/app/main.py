@@ -27,6 +27,7 @@ from app.api import (
 )
 from app.core.config import get_settings
 from app.core.rate_limit import limiter
+from app.ml.classifier import classifier_status, ensure_classifier_ready
 
 logger = logging.getLogger("seva")
 
@@ -50,11 +51,11 @@ def log_startup_diagnostics() -> None:
             "Storage backend: supabase | bucket=%s",
             settings.supabase_storage_bucket_effective,
         )
-    weights = settings.classifier_weights_file
+    status = classifier_status()
     logger.info(
-        "Classifier weights resolved to %s | file present: %s",
-        weights,
-        weights.exists(),
+        "Classifier config | runtime=%s | ready=%s",
+        status.runtime,
+        status.configured,
     )
     if settings.is_development and (not settings.jwt_secret or settings.jwt_secret == "replace-me"):
         logger.warning(
@@ -66,6 +67,12 @@ def log_startup_diagnostics() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log_startup_diagnostics()
+    status = await ensure_classifier_ready()
+    logger.info(
+        "Classifier bootstrap complete | runtime=%s | ready=%s",
+        status.runtime,
+        status.configured,
+    )
     yield
 
 

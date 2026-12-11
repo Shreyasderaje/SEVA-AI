@@ -30,6 +30,8 @@ ml/data/processed/*
 !ml/data/processed/.gitkeep
 ml/models/*.pt
 ml/models/*.pth
+ml/models/*.onnx
+ml/models/*.onnx.data
 
 # OS / editor
 .DS_Store

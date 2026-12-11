@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -38,6 +39,7 @@ JPEG_QUALITY = 85
 MAX_DOCUMENT_BYTES = 10 * 1024 * 1024  # 10 MB per verification document (addendum §8)
 
 _STORAGE_TIMEOUT = httpx.Timeout(connect=5.0, read=15.0, write=20.0, pool=5.0)
+_ARTIFACT_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=20.0, pool=5.0)
 _DOWNLOAD_SECURITY_HEADERS = {
     "Content-Disposition": "inline",
     "Cache-Control": "private, no-store",
@@ -81,6 +83,19 @@ class StorageObjectExistsError(FileExistsError):
 
 class StorageUnavailableError(RuntimeError):
     """Raised when remote storage fails, times out, or rejects backend credentials."""
+
+
+class ChecksumMismatchError(RuntimeError):
+    """Raised when a downloaded or cached private artifact fails SHA-256 verification."""
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Compute lowercase hexadecimal SHA-256 digest of a file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 @dataclass
@@ -418,6 +433,78 @@ class SupabaseStorageBackend:
         )
         raise StorageUnavailableError("File storage download failed")
 
+    async def download_to_file(
+        self,
+        object_key: str,
+        dest_path: Path,
+        *,
+        expected_sha256: str | None = None,
+    ) -> Path:
+        """Stream a private object atomically to disk, verifying SHA-256 before committing."""
+        canonical = canonicalize_object_key(object_key)
+        url = self._object_url(canonical)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest_path.parent / f".{dest_path.name}.{uuid.uuid4().hex}.tmp"
+        normalized_sha = expected_sha256.strip().lower() if expected_sha256 else None
+        digest = hashlib.sha256()
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=_ARTIFACT_TIMEOUT,
+                transport=self._transport,
+            ) as client:
+                async with client.stream("GET", url, headers=self._auth_headers()) as response:
+                    if response.status_code != 200:
+                        await response.aread()
+                        if _is_remote_not_found(response):
+                            raise FileNotFoundError(canonical)
+                        if response.status_code in (401, 403):
+                            logger.error(
+                                "Supabase artifact download rejected (status=%s) for key=%s",
+                                response.status_code,
+                                canonical,
+                            )
+                            raise StorageUnavailableError("File storage authentication failed")
+                        logger.error(
+                            "Supabase artifact download failed (status=%s) for key=%s",
+                            response.status_code,
+                            canonical,
+                        )
+                        raise StorageUnavailableError("Artifact download failed")
+
+                    with tmp_path.open("wb") as handle:
+                        async for chunk in response.aiter_bytes(chunk_size=1024 * 256):
+                            if not chunk:
+                                continue
+                            digest.update(chunk)
+                            handle.write(chunk)
+        except httpx.TimeoutException as exc:
+            tmp_path.unlink(missing_ok=True)
+            logger.warning("Supabase artifact download timed out for key=%s", canonical)
+            raise StorageUnavailableError("Artifact download timed out") from exc
+        except httpx.RequestError as exc:
+            tmp_path.unlink(missing_ok=True)
+            logger.warning(
+                "Supabase artifact download request error (%s) for key=%s",
+                type(exc).__name__,
+                canonical,
+            )
+            raise StorageUnavailableError("Artifact storage is temporarily unavailable") from exc
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+        actual_sha = digest.hexdigest()
+        if normalized_sha and actual_sha != normalized_sha:
+            tmp_path.unlink(missing_ok=True)
+            raise ChecksumMismatchError("Private artifact failed SHA-256 verification")
+
+        try:
+            os.replace(tmp_path, dest_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return dest_path
+
     async def delete_object(self, object_key: str, *, missing_ok: bool = True) -> None:
         canonical = canonicalize_object_key(object_key)
         url = self._bucket_objects_url()
@@ -530,6 +617,54 @@ def get_storage_backend() -> StorageBackend:
         secret_key=secret_key,
         bucket=bucket,
     )
+
+
+async def download_private_artifact(
+    object_key: str,
+    dest_path: Path,
+    *,
+    expected_sha256: str | None = None,
+    backend: StorageBackend | None = None,
+) -> Path:
+    """Server-side download of a private storage artifact (e.g. ML weights).
+
+    Reuses an existing cached file only when expected_sha256 matches. Uses
+    atomic temp-file + replace and refuses unverified files on checksum error.
+    """
+    canonical = canonicalize_object_key(object_key)
+    normalized_sha = expected_sha256.strip().lower() if expected_sha256 else None
+
+    if dest_path.is_file() and normalized_sha:
+        cached_sha = await anyio.to_thread.run_sync(compute_file_sha256, dest_path)
+        if cached_sha == normalized_sha:
+            return dest_path
+        logger.warning("Cached artifact failed checksum; refreshing from storage")
+        dest_path.unlink(missing_ok=True)
+
+    active_backend = backend if backend is not None else get_storage_backend()
+    if isinstance(active_backend, SupabaseStorageBackend):
+        return await active_backend.download_to_file(
+            canonical,
+            dest_path,
+            expected_sha256=normalized_sha,
+        )
+
+    data, _ = await active_backend.download_bytes(canonical)
+    actual_sha = hashlib.sha256(data).hexdigest()
+    if normalized_sha and actual_sha != normalized_sha:
+        raise ChecksumMismatchError("Private artifact failed SHA-256 verification")
+
+    def _atomic_write() -> Path:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest_path.parent / f".{dest_path.name}.{uuid.uuid4().hex}.tmp"
+        try:
+            tmp_path.write_bytes(data)
+            os.replace(tmp_path, dest_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return dest_path
+
+    return await anyio.to_thread.run_sync(_atomic_write)
 
 
 async def _upload_bytes_mapped(object_key: str, data: bytes, content_type: str) -> str:

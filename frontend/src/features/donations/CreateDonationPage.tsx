@@ -113,9 +113,11 @@ export function CreateDonationPage() {
   const [suggestionUsed, setSuggestionUsed] = useState(false);
   const [checking, setChecking] = useState(false);
   const [modelConfiguredHint, setModelConfiguredHint] = useState<string | null>(null);
+  const [classifyError, setClassifyError] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const classifyRequestRef = useRef(0);
 
   const {
     register,
@@ -153,27 +155,42 @@ export function CreateDonationPage() {
   }, []);
 
   const classifyPrimary = (primary: File) => {
+    const requestId = ++classifyRequestRef.current;
     setChecking(true);
     setSuggestion(null);
     setSuggestionUsed(false);
+    setModelConfiguredHint(null);
+    setClassifyError(null);
     classifyImage(primary)
       .then((result) => {
+        if (classifyRequestRef.current !== requestId) return;
         if (result.status === "model_not_configured") {
           setSuggestion(null);
+          setClassifyError(null);
           setModelConfiguredHint(
             "AI model not configured — please choose a category manually.",
           );
         } else {
           setModelConfiguredHint(null);
+          setClassifyError(null);
           setSuggestion(result);
         }
       })
-      .catch(() => {
-        setModelConfiguredHint(
-          "AI model not configured — please choose a category manually.",
-        );
+      .catch((error: unknown) => {
+        if (classifyRequestRef.current !== requestId) return;
+        setSuggestion(null);
+        setModelConfiguredHint(null);
+        const detail =
+          error instanceof ApiError && error.message
+            ? error.message
+            : "Could not reach the AI classifier";
+        setClassifyError(`${detail} — please choose a category manually.`);
       })
-      .finally(() => setChecking(false));
+      .finally(() => {
+        if (classifyRequestRef.current === requestId) {
+          setChecking(false);
+        }
+      });
   };
 
   const onFilesSelected = (event: ChangeEvent<HTMLInputElement>) => {
@@ -200,8 +217,14 @@ export function CreateDonationPage() {
       setSuggestion(null);
       setSuggestionUsed(false);
       setValue("category_code", undefined as never, { shouldValidate: false });
-      if (merged[0]) classifyPrimary(merged[0]);
-      else setModelConfiguredHint(null);
+      if (merged[0]) {
+        classifyPrimary(merged[0]);
+      } else {
+        classifyRequestRef.current += 1;
+        setChecking(false);
+        setModelConfiguredHint(null);
+        setClassifyError(null);
+      }
     }
     applyFiles(merged);
   };
@@ -433,6 +456,16 @@ export function CreateDonationPage() {
                     <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#0B4035]" aria-hidden />
                     {modelConfiguredHint}
                   </p>
+                )}
+
+                {!checking && classifyError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-sm text-[#071E1A]"
+                  >
+                    <Info className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden />
+                    <p>{classifyError}</p>
+                  </div>
                 )}
 
                 {!checking && suggestion?.predicted_category && (
