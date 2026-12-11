@@ -7,6 +7,7 @@ five-class model is not configured, this endpoint returns the documented
 category selection. No fabricated predictions, ever.
 """
 
+import anyio
 from fastapi import APIRouter, Depends, Request, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -16,7 +17,7 @@ from app.core.constants import ROLE_DONOR
 from app.core.database import get_db
 from app.core.deps import require_roles
 from app.core.rate_limit import limiter
-from app.ml.classifier import predict
+from app.ml.classifier import ensure_classifier_ready, is_onnx_session_loaded, predict
 from app.services.storage import _validate_image_bytes  # shared validation, no storage
 
 router = APIRouter(prefix="/api/classify", tags=["classifier"])
@@ -33,7 +34,16 @@ async def classify_image(
     image_bytes = await image.read()
     _validate_image_bytes(image_bytes)  # 422 on wrong type/size, nothing stored
 
-    result = predict(image_bytes)
+    settings = get_settings()
+    try:
+        runtime = settings.classifier_runtime_effective
+    except RuntimeError:
+        runtime = "invalid"
+
+    if runtime == "onnx" and not is_onnx_session_loaded():
+        await ensure_classifier_ready()
+
+    result = await anyio.to_thread.run_sync(predict, image_bytes)
     if result is None:
         payload = {"status": "model_not_configured"}
     else:

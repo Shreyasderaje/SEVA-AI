@@ -6,6 +6,7 @@ are resolved against the backend directory — never against the current working
 directory of the terminal (addendum correction #10).
 """
 
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -21,6 +22,7 @@ _PLACEHOLDER = "replace-me"
 MIN_PRODUCTION_JWT_SECRET_LENGTH = 32
 _WEAK_SSLMODES = frozenset({"disable", "allow", "prefer"})
 SUPPORTED_STORAGE_BACKENDS = frozenset({"local", "supabase"})
+SUPPORTED_CLASSIFIER_RUNTIMES = frozenset({"auto", "onnx", "torch", "disabled"})
 
 
 def normalize_supabase_url(raw_url: str, *, require_https: bool = False) -> str:
@@ -99,6 +101,10 @@ class Settings(BaseSettings):
     supabase_secret_key: str = ""
     supabase_storage_bucket: str = "seva-private"
     classifier_weights_path: str = "../ml/models/image_classifier_v1.pt"
+    classifier_runtime: str = "auto"
+    classifier_model_object_key: str = ""
+    classifier_model_path: str = ""
+    classifier_model_sha256: str = ""
     service_radius_km: float = 50.0
     rate_limit_login: str = "5/minute"
 
@@ -131,6 +137,50 @@ class Settings(BaseSettings):
     def classifier_weights_file(self) -> Path:
         """Absolute resolved path of the classifier weights file."""
         return self._resolve(self.classifier_weights_path)
+
+    @property
+    def classifier_runtime_effective(self) -> str:
+        runtime = self.classifier_runtime.strip().lower()
+        if runtime not in SUPPORTED_CLASSIFIER_RUNTIMES:
+            raise RuntimeError(
+                f"Unsupported CLASSIFIER_RUNTIME '{self.classifier_runtime}'. "
+                "Use 'auto', 'onnx', 'torch', or 'disabled'."
+            )
+        if runtime == "auto":
+            if (
+                self.classifier_model_object_key.strip()
+                or self.classifier_model_path.strip()
+                or self.classifier_weights_path.strip().lower().endswith(".onnx")
+            ):
+                return "onnx"
+            return "torch"
+        return runtime
+
+    @property
+    def classifier_model_file(self) -> Path:
+        """Resolved local filesystem path for the ONNX classifier artifact."""
+        if self.classifier_model_path.strip():
+            return self._resolve(self.classifier_model_path.strip())
+        if self.classifier_weights_path.strip().lower().endswith(".onnx"):
+            return self._resolve(self.classifier_weights_path.strip())
+        if self.classifier_model_object_key.strip():
+            safe_name = (
+                Path(self.classifier_model_object_key.strip().replace("\\", "/")).name
+                or "image_classifier_v1.onnx"
+            )
+            return (Path(tempfile.gettempdir()) / "seva-ai" / safe_name).resolve()
+        return self._resolve("../ml/models/image_classifier_v1.onnx")
+
+    @property
+    def classifier_model_sha256_effective(self) -> str:
+        digest = self.classifier_model_sha256.strip().lower()
+        if not digest:
+            return ""
+        if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+            raise RuntimeError(
+                "CLASSIFIER_MODEL_SHA256 must be a valid 64-character hexadecimal SHA-256 digest."
+            )
+        return digest
 
     @property
     def storage_backend_effective(self) -> str:

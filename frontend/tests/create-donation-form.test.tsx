@@ -203,6 +203,52 @@ describe("CreateDonationPage — AI suggestion flow", () => {
     expect(select.value).toBe("other");
     expect(screen.getByText("Confirmed")).toBeInTheDocument();
   });
+
+  it("shows a network/API error without blaming a missing model and still allows manual submission", async () => {
+    const user = userEvent.setup();
+    classifyMock.mockRejectedValueOnce(new Error("Network failure"));
+    const { container } = renderForm();
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [makeImageFile()] } });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/Could not reach the AI classifier/i);
+    expect(alert).not.toHaveTextContent(/AI model not configured/i);
+
+    await fillRequiredFields(user);
+    await user.selectOptions(screen.getByLabelText("Confirmed category"), "other");
+    createMock.mockResolvedValueOnce(CREATED);
+    await user.click(screen.getByRole("button", { name: /submit donation/i }));
+
+    await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
+    expect(createMock.mock.calls[0][0].category_id).toBe("cat-other");
+    expect(createMock.mock.calls[0][0].ai_predicted_category).toBeUndefined();
+    expect(await screen.findByText("donation detail page")).toBeInTheDocument();
+  });
+
+  it("allows manually overriding an AI suggestion via the category selector", async () => {
+    const user = userEvent.setup();
+    classifyMock.mockResolvedValueOnce({
+      status: "ok",
+      predicted_category: "clothing",
+      confidence: 0.88,
+      top_alternatives: [{ category: "other", probability: 0.08 }],
+    });
+    const { container } = renderForm();
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [makeImageFile()] } });
+
+    await screen.findByText(/Suggested:/, { selector: "span" });
+    await user.selectOptions(screen.getByLabelText("Confirmed category"), "other");
+    await fillRequiredFields(user);
+    createMock.mockResolvedValueOnce(CREATED);
+    await user.click(screen.getByRole("button", { name: /submit donation/i }));
+
+    await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
+    expect(createMock.mock.calls[0][0].category_id).toBe("cat-other");
+  });
 });
 
 describe("CreateDonationPage — validation", () => {

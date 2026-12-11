@@ -1,0 +1,68 @@
+{
+  "exported_at": "2026-12-11T17:30:11.576822+00:00",
+  "version": "v1",
+  "export": {
+    "weights_filename": "image_classifier_v1.pt",
+    "weights_size_bytes": 9165259,
+    "weights_sha256": "8514c89662266c8c848642ceeee43ca2ed39fba61c4f116ee9016be36abb1cce",
+    "onnx_filename": "image_classifier_v1.onnx",
+    "onnx_size_bytes": 9102579,
+    "onnx_sha256": "fe6dbb7942cf691430066b7a95d8a0ba5fca4589d1b67ea4e4bce74f02ff5b61",
+    "opset_version": 18,
+    "input_name": "input",
+    "output_name": "logits",
+    "classes": [
+      "clothing",
+      "grains_rice",
+      "packaged_food",
+      "utensils",
+      "other"
+    ],
+    "input_size": 224,
+    "normalization": {
+      "mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "std": [
+        0.229,
+        0.224,
+        0.225
+      ]
+    }
+  },
+  "validation_parity": {
+    "split": "val",
+    "images_checked": 876,
+    "classes": [
+      "clothing",
+      "grains_rice",
+      "packaged_food",
+      "utensils",
+      "other"
+    ],
+    "ground_truth_classes_seen": [
+      "clothing",
+      "grains_rice",
+      "other",
+      "packaged_food",
+      "utensils"
+    ],
+    "predicted_classes_seen": [
+      "clothing",
+      "grains_rice",
+      "other",
+      "packaged_food",
+      "utensils"
+    ],
+    "all_five_classes_mapped": true,
+    "class_mismatches": 0,
+    "top_k_order_mismatches": 0,
+    "max_preprocess_abs_diff": 0.0,
+    "max_logit_abs_diff": 0.00024843,
+    "max_probability_abs_diff": 9.27e-06,
+    "probability_tolerance": 0.0001,
+    "parity_passed": true
+  }
+}
