@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import delete, select
 
 from app.core import rate_limit as rate_limit_module
-from app.core.constants import ACCOUNT_SUSPENDED, ROLE_ADMIN
+from app.core.constants import ACCOUNT_ACTIVE, ACCOUNT_INACTIVE, ACCOUNT_SUSPENDED, ROLE_ADMIN
 from app.core.database import SessionLocal
 from app.core.security import hash_password
 from app.models.offer import DonationOffer
@@ -838,3 +838,231 @@ class TestWorkflowNotifications:
         )
         assert donor_comp["link"] == f"/donations/{donation_id}"
         assert org_comp["link"] == "/organization/offers"
+
+    def test_offer_completion_notifies_active_admins_only_once_with_details(
+        self, client, admin_token, isolated_env, monkeypatch
+    ):
+        from app.services import pickup as pickup_service
+
+        db = SessionLocal()
+        extra_admin_ids: list[str] = []
+        try:
+            second_active_admin = User(
+                email="stagea.comp.admin2@example.com",
+                password_hash=hash_password("AdminPass123"),
+                full_name="Second Active Admin",
+                role=ROLE_ADMIN,
+                status=ACCOUNT_ACTIVE,
+            )
+            inactive_admin = User(
+                email="stagea.comp.admin.inactive@example.com",
+                password_hash=hash_password("AdminPass123"),
+                full_name="Inactive Admin",
+                role=ROLE_ADMIN,
+                status=ACCOUNT_INACTIVE,
+            )
+            suspended_admin = User(
+                email="stagea.comp.admin.suspended@example.com",
+                password_hash=hash_password("AdminPass123"),
+                full_name="Suspended Admin",
+                role=ROLE_ADMIN,
+                status=ACCOUNT_SUSPENDED,
+            )
+            db.add_all([second_active_admin, inactive_admin, suspended_admin])
+            db.commit()
+            for row in (second_active_admin, inactive_admin, suspended_admin):
+                db.refresh(row)
+                extra_admin_ids.append(row.id)
+        finally:
+            db.close()
+
+        try:
+            donor = get_or_register(
+                client, "stagea.comp.d2@example.com", "DonorPass123", "donor", "Admin Notify Donor"
+            )
+            org_token = verified_org_token(
+                client, admin_token, "stagea.comp.org2@example.com", "Seva Care Ashram"
+            )
+            assert (
+                create_need(client, org_token, title="Grain Drive", category_code="grains_rice").status_code
+                == 201
+            )
+            created_donation = create_donation(
+                client,
+                donor,
+                title="Basmati Rice Sacks",
+                category_code="grains_rice",
+                quantity="12",
+                unit="kg",
+            ).json()
+            donation_id = created_donation["id"]
+            donation_ref = created_donation["reference"]
+
+            init = client.post(
+                f"/api/offers/initiate/{donation_id}", headers=auth_headers(donor)
+            )
+            assert init.status_code == 200, init.text
+            offer_id = init.json()["offer"]["id"]
+
+            assert (
+                client.post(
+                    f"/api/offers/{offer_id}/accept", headers=auth_headers(org_token)
+                ).status_code
+                == 200
+            )
+            assert (
+                client.post(
+                    f"/api/offers/{offer_id}/pickup",
+                    json={
+                        "pickup_date": "2027-01-16",
+                        "pickup_window_start": "2027-01-16T10:00:00",
+                        "pickup_window_end": "2027-01-16T12:00:00",
+                    },
+                    headers=auth_headers(org_token),
+                ).status_code
+                == 200
+            )
+            assert (
+                client.post(
+                    f"/api/offers/{offer_id}/picked-up", headers=auth_headers(org_token)
+                ).status_code
+                == 200
+            )
+
+            # Invalid completion attempt (quantity exceeds donated amount) must not notify anyone.
+            invalid = client.post(
+                f"/api/offers/{offer_id}/complete",
+                json={"quantity_received": 99},
+                headers=auth_headers(org_token),
+            )
+            assert invalid.status_code == 422
+            admin_before = [
+                n
+                for n in _list_notifications(client, admin_token, page_size=50)["items"]
+                if n["type"] == "donation_completed"
+            ]
+            assert admin_before == []
+
+            # Failed DB action inside completion transaction must roll back admin notifications too.
+            def _boom(*args, **kwargs):
+                raise RuntimeError("simulated audit failure")
+
+            monkeypatch.setattr(pickup_service, "log_audit", _boom)
+            with pytest.raises(RuntimeError, match="simulated audit failure"):
+                client.post(
+                    f"/api/offers/{offer_id}/complete",
+                    json={"quantity_received": 10},
+                    headers=auth_headers(org_token),
+                )
+            monkeypatch.undo()
+
+            db = SessionLocal()
+            try:
+                rolled_back = db.scalars(
+                    select(Notification).where(Notification.type == "donation_completed")
+                ).all()
+                assert rolled_back == []
+            finally:
+                db.close()
+
+            # Valid completion succeeds and notifies donor, org owner, and every active admin once.
+            completed = client.post(
+                f"/api/offers/{offer_id}/complete",
+                json={"quantity_received": 10},
+                headers=auth_headers(org_token),
+            )
+            assert completed.status_code == 200, completed.text
+
+            second_admin_login = client.post(
+                "/api/auth/login",
+                json={"email": "stagea.comp.admin2@example.com", "password": "AdminPass123"},
+            )
+            assert second_admin_login.status_code == 200
+            second_admin_token = second_admin_login.json()["access_token"]
+
+            for tok in (admin_token, second_admin_token):
+                admin_comp = [
+                    n
+                    for n in _list_notifications(client, tok, page_size=50)["items"]
+                    if n["type"] == "donation_completed"
+                ]
+                assert len(admin_comp) == 1
+                item = admin_comp[0]
+                assert item["title"] == "Donation completed: Basmati Rice Sacks"
+                assert item["link"] == "/admin"
+                body = item["body"] or ""
+                assert donation_ref in body
+                assert "Basmati Rice Sacks" in body
+                assert "10 kg" in body
+                assert "Seva Care Ashram" in body
+
+            donor_comp = [
+                n
+                for n in _list_notifications(client, donor, page_size=50)["items"]
+                if n["type"] == "donation_completed"
+            ]
+            org_comp = [
+                n
+                for n in _list_notifications(client, org_token, page_size=50)["items"]
+                if n["type"] == "donation_completed"
+            ]
+            assert len(donor_comp) == 1
+            assert len(org_comp) == 1
+
+            # Inactive/suspended admins never receive completion notifications.
+            db = SessionLocal()
+            try:
+                inactive_rows = db.scalars(
+                    select(Notification).where(
+                        Notification.user_id.in_([extra_admin_ids[1], extra_admin_ids[2]])
+                    )
+                ).all()
+                assert inactive_rows == []
+            finally:
+                db.close()
+
+            # Retried completion fails cleanly with 409 and sends zero duplicate notifications.
+            retry = client.post(
+                f"/api/offers/{offer_id}/complete",
+                json={"quantity_received": 10},
+                headers=auth_headers(org_token),
+            )
+            assert retry.status_code == 409
+            assert (
+                len(
+                    [
+                        n
+                        for n in _list_notifications(client, admin_token, page_size=50)["items"]
+                        if n["type"] == "donation_completed"
+                    ]
+                )
+                == 1
+            )
+            assert (
+                len(
+                    [
+                        n
+                        for n in _list_notifications(client, donor, page_size=50)["items"]
+                        if n["type"] == "donation_completed"
+                    ]
+                )
+                == 1
+            )
+            assert (
+                len(
+                    [
+                        n
+                        for n in _list_notifications(client, org_token, page_size=50)["items"]
+                        if n["type"] == "donation_completed"
+                    ]
+                )
+                == 1
+            )
+        finally:
+            db = SessionLocal()
+            try:
+                db.execute(delete(Notification).where(Notification.user_id.in_(extra_admin_ids)))
+                db.execute(delete(User).where(User.id.in_(extra_admin_ids)))
+                db.commit()
+            finally:
+                db.close()

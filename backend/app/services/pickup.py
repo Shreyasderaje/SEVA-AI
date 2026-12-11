@@ -239,7 +239,8 @@ def complete_offer(
         body=completed_body,
         link=f"/donations/{donation.id}",
     )
-    org_owner = _org_owner(db, offer)
+    organization = db.get(Organization, offer.organization_id)
+    org_owner = organization.owner_user_id if organization else ""
     if org_owner and org_owner != donation.donor_id:
         notifications.notify(
             db,
@@ -249,6 +250,19 @@ def complete_offer(
             body=completed_body,
             link="/organization/offers",
         )
+    org_name = organization.name if organization else "Organization"
+    admin_completed_body = (
+        f"{donation.reference} ({donation.title}) completed — "
+        f"{quantity_received:.4g} {donation.unit} received by {org_name}."
+        + (f" {need_note}" if need_note else "")
+    )
+    notifications.notify_admins(
+        db,
+        type="donation_completed",
+        title=f"Donation completed: {donation.title}",
+        body=admin_completed_body,
+        link="/admin",
+    )
     log_audit(
         db,
         actor_user_id=user.id,
